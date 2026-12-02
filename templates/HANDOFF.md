@@ -1,15 +1,17 @@
 # File-Based Handoff Manifest (`HANDOFF-<id>-<bot>.md`)
 
-- **Workstream ID:** `<WS-X>`
+*(Use whenever outputs cross agents, feed integration, or carry quantitative figures/constraints that must be preserved verbatim.)*
+
+- **Workstream / Task ID:** `<WS-X or Task-X>`
 - **From:** `<Bot Name>`
-- **To:** `Helm` (and downstream owners: `<Bot Names>`)
+- **To:** `<Helm / Atlas>` (and downstream owners: `<Bot Names>`)
 - **Status:** `COMPLETE` | `BLOCKED`
 
 ## 1. Output Files Produced
 - `artifacts/<filename>` — `<1-line description>`
 
 ## 2. Must-Preserve Facts, Numbers & Constraints
-*(Downstream bots MUST carry these forward verbatim; Gauge will audit them.)*
+*(Downstream bots MUST carry these forward verbatim; Gauge will audit them when independent QA runs.)*
 - `<Exact number / dollar amount / date / metric / API contract>`
 
 ## 3. Verification Performed

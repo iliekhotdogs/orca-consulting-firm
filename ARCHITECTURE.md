@@ -1,112 +1,116 @@
-# Consulting Firm Operating Manual (Orca v2)
+# Consulting Firm Operating Manual (Orca v3)
 
-This document defines the upgraded **2-tier Partner + Engagement Manager** operating model for your Orca Consulting Firm. It is designed for business and tech engagements (case competitions, hackathons, personal builds, workflow design, and engineering) and specifically solves:
-
-1. **Atlas doing the work itself** → Hard tier rules keep Atlas in a Partner role on real projects.
-2. **Handoff & coordination friction** → Dedicated Engagement Manager (`Helm`), strict file-based handoff contracts, and consolidated ops.
-3. **QA thrashing & premature completion** → A **Reviewer-gated completion loop** driven by `Gauge` with a built-in circuit-breaker.
-4. **Roster gaps** → A complete, zero-gap firm bench (including a Generalist/Misc specialist) that Atlas cherry-picks per project.
+This manual defines the **composable v3 operating model** for the Orca Consulting Firm (see [`PRD.md`](PRD.md) for the full product specification). **Atlas** is the single entry point for every project, scaling execution, coordination, approval, and review proportionally to the current request—so one project can move smoothly between a quick fix, a focused specialist task, and a multi-workstream build without losing context.
 
 ---
 
-## 1. Engagement Tiers & Autonomy Rules
+## 1. Five Composable Workflows
 
-Every incoming goal is triaged by **Atlas** into one of three tiers:
+Instead of rigid engagement tiers, every request on a project uses whichever combination of these five capabilities fits the current step:
 
-| Tier | Typical Scope | Who Coordinates | Who Executes | Approval Gate | QA Loop |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Tier 0: Simple** | Quick Q&A, single small edit, 1-step synthesis (<10 min) | Atlas | **Atlas solos** | None (auto-runs) | Self-check |
-| **Tier 1: Standard** | Single-workstream build, research brief, deck, or script (1–3 bots) | Atlas | Selected specialists + Grunts | **None** (auto-launches & delivers; gates external/destructive actions only) | `Gauge` loops with Atlas (max 3 rounds) |
-| **Tier 2: Big Project** | Multi-workstream engagement (case comp, hackathon, full app, workflow overhaul; 3+ bots) | **Helm (EM)** under Atlas | Selected specialists + Grunts | **Pause once** at SOW + Staffing Plan for user approval, then autonomous to delivery | Mid-project sanity check + `Gauge` (and optional `Vex`) loops with Helm (max 4 rounds) |
-
-> **Hard Guardrail on Atlas:** On **Tier 1** and **Tier 2** jobs, Atlas is **forbidden from writing deliverable prose, code, research packs, or slides**. Atlas only scopes, staffs, resolves escalations, and writes the short Partner Executive Cover Note at delivery.
+| Capability | Owner | When It Runs | Artifacts Used |
+| :--- | :--- | :--- | :--- |
+| **1. Start** | **Atlas** | New goal arrives | Creates lightweight `BRIEF.md` (for any work needing continuity) and takes the first useful step immediately |
+| **2. Resume** | **Atlas** | Returning to an existing project in a new session | Reads `BRIEF.md` (goal, constraints, decisions, status, next action) and continues without repeating intake |
+| **3. Execute** | **Atlas** or **Specialists** | Doing the actual work | Atlas executes bounded work directly at any point; brings in specialists/Grunts when expertise, independent judgment, or parallel execution adds value |
+| **4. Coordinate** | **Helm** | Workstreams have dependencies, shared outputs, or integration needs | `WORKSTREAMS.md`, `handoffs/HANDOFF-*.md`, and optional `STATUS.md`; syncs outcomes back to `BRIEF.md` |
+| **5. Review** | **Self-check** or **Gauge** (+ optional **Vex**) | Verifying outputs before delivery | Self-check for routine/bounded work; **Gauge** for independent review (`qa/REVIEW-round-<N>.md`) with version-bound approval and targeted recheck after post-approval edits |
 
 ---
 
-## 2. How a Tier 2 Big Project Runs
+## 2. How a Project Evolves Over Its Lifetime
 
 ```mermaid
 flowchart TD
-    U["User sends Goal"] --> A1["Atlas (Partner): Triage, SOW & Staffing Plan"]
-    A1 --> G1{"User Approves SOW & Team?"}
-    G1 -- "Revisions" --> A1
-    G1 -- "Approved" --> H1["Helm (Engagement Manager): Launches Workstreams in Parallel"]
-    H1 --> W["Specialists & Grunts write File-Based Handoffs"]
-    W --> MC["Helm: Mid-Project Sanity Check + Milestone Digest"]
-    MC --> W2["Specialists finish & assemble Draft Deliverable"]
-    W2 --> QA["Gauge (Reviewer): Audits Draft vs. Original BRIEF.md"]
-    QA -- "GAPS FOUND (Loop < Max)" --> H2["Gauge prompts Helm with exact gaps & owners"]
-    H2 --> W2
-    QA -- "Circuit-Breaker Hit" --> ESC["Escalate to Atlas / User"]
-    QA -- "APPROVED" --> V{"Vex (Red-Team) Staffed?"}
-    V -- "Yes" --> VT["Vex: Strategic/Logic Challenge Pass"]
-    VT --> A2["Atlas (Partner): Executive Cover Note & Final Delivery"]
-    V -- "No" --> A2
-    A2 --> MEM["Helm: Log lessons to firm-memory/correction-log.md"]
+    U["User Request"] --> A["Atlas (Single Entry Point)"]
+    A --> Q{"Existing Project?"}
+    Q -- "No (Start)" --> S["Create BRIEF.md (if continuity needed)"]
+    Q -- "Yes (Resume)" --> R["Read BRIEF.md (state, decisions, next action)"]
+    S --> M{"Scale Workflow to Current Request"}
+    R --> M
+
+    M -- "Bounded direct work" --> D["Atlas Executes Directly + Self-Check"]
+    M -- "Focused specialist task" --> SP["Atlas dispatches Specialist(s)"]
+    M -- "Dependent / integrated workstreams" --> H["Helm Coordinates (WORKSTREAMS.md + HANDOFFs)"]
+
+    D --> UP["Update BRIEF.md & Deliver"]
+    SP --> RV{"Independent QA Warranted?"}
+    H --> RV
+
+    RV -- "No (Routine)" --> UP
+    RV -- "Yes" --> G["Gauge Audits Deliverable Version (vX.Y)"]
+    G -- "CHANGES_REQUIRED (< Cap)" --> FIX["Coordinator routes fixes to Owners"]
+    FIX --> G
+    G -- "Circuit-Breaker Hit" --> ESC["Escalate to Atlas / User"]
+    G -- "APPROVED (vX.Y)" --> VX{"Vex Red-Team Staffed?"}
+    VX -- "No" --> UP
+    VX -- "Yes" --> VT["Vex Challenge Pass"]
+    VT -- "PASS_WITH_NOTES (No substantive edits)" --> UP
+    VT -- "Substantive Edit Made (vX.Y+1)" --> TR["Gauge Targeted Recheck on Affected Criteria"]
+    TR -- "APPROVED (vX.Y+1)" --> UP
 ```
-
-### Phase 1: Intake, SOW & Staffing (Atlas)
-- Atlas reads `firm-memory/correction-log.md` and any matching playbook in `firm-memory/playbooks/`.
-- Atlas creates a project folder: `projects/<YYYY-MM-DD>-<slug>/`.
-- Atlas writes `BRIEF.md` (goal, definition of done, non-negotiable numbers/facts, constraints, deadline/budget, and **Staffing Plan** selected from `ROSTER_AND_MODELS.md`).
-- **Tier 2 Gate:** Atlas presents the concise SOW + Staffing Plan to the user and waits for approval. (Tier 1 skips this pause and launches immediately.)
-
-### Phase 2: Parallel Execution & File-Based Handoffs (Helm)
-- Once approved, Atlas hands `BRIEF.md` to **Helm (Engagement Manager)**.
-- Helm breaks the brief into `WORKSTREAMS.md` (a DAG of parallel and dependent tasks) and dispatches independent workstreams simultaneously in one Orca Run.
-- **No chat-only handoffs:** Every specialist and Grunt writes outputs to `artifacts/` plus a structured `handoffs/HANDOFF-<id>.md` file listing:
-  - Exact output paths
-  - Key numbers/facts that **must not be altered or dropped**
-  - Open assumptions or blockers
-- **Mid-Project Sanity Check:** Roughly halfway through (after core research/architecture/data finishes, before final assembly), Helm verifies alignment against `BRIEF.md` and posts a concise **Milestone Digest** to the user *only if* a milestone passed, a decision is needed, or a blocker occurred.
-
-### Phase 3: Reviewer-Gated Completion Loop (Gauge ↔ Helm)
-- When Helm believes the deliverable is ready, Helm invokes **Gauge** with `BRIEF.md`, the exact deliverable files, and all `HANDOFF-*.md` manifests.
-- **Loop Protocol:**
-  1. Gauge checks every acceptance criterion, calculation, citation, and preserved number/fact from `BRIEF.md` and `handoffs/`.
-  2. If **any** criterion fails, Gauge writes `qa/REVIEW-round-<N>.md` with `STATUS: CHANGES_REQUIRED`, listing exact defects, file/line locations, and responsible owners, and **prompts Helm directly** to fix them.
-  3. Helm dispatches targeted fixes to the owning specialists/Grunts (never fixes specialist work itself unless trivial formatting), updates `STATUS.md`, and re-submits to Gauge.
-  4. This loop repeats until Gauge writes `STATUS: APPROVED`.
-- **Circuit-Breaker Rules (Anti-Thrash):**
-  - Max **3 loops** on Tier 1; max **4 loops** on Tier 2.
-  - Or **2 consecutive rounds** with the same unresolved blocker.
-  - When tripped, Helm stops the loop and escalates a compact decision packet to Atlas (and the user if a judgment call is required).
-- **Optional Red-Team Pass (`Vex`):** On high-stakes strategy/case-comp/hackathon projects, `Vex` runs a focused challenge pass (judge Q&A, weak assumptions, edge cases) once `Gauge` approves spec compliance.
-
-### Phase 4: Partner Delivery & Institutional Memory (Atlas + Helm)
-- Atlas reviews Gauge's `APPROVED` report and the final deliverable, writes a crisp **Partner Executive Summary** (what was delivered, evidence of QA pass, key trade-offs, and any decisions needed), and presents it to the user.
-- **External/Destructive Gate:** Deploying, pushing to external repos, sending emails, or modifying external systems always requires explicit user sign-off.
-- Helm appends any process failures or reusable wins to `firm-memory/correction-log.md`.
 
 ---
 
-## 3. Standard Project Workspace Layout
+## 3. Core Operating Rules
 
-Every Tier 1 and Tier 2 job lives in its own self-contained folder so no context is lost between agents:
+### A. One Durable Source of Project State (`BRIEF.md`)
+- Every project that needs continuity has **one canonical state file**: `projects/<YYYY-MM-DD>-<slug>/BRIEF.md`.
+- `BRIEF.md` stores: **Goal & Context**, **Constraints & Must-Preserve Facts/Numbers**, **Definition of Done**, **Decisions Log**, **Current Status & Next Action** (active owner, current mode, open tasks, latest QA-approved version), and (when applicable) **Active Staffing & Deliverable Paths**.
+- Any session can resume cleanly by reading `BRIEF.md` first—never repeating intake.
+- When Helm is active, Helm may maintain `STATUS.md` for live multi-workstream tracking, and always syncs milestones, decisions, and next actions back to `BRIEF.md`.
+
+### B. Consequence-Based Approval Gates (Never Agent-Count-Based)
+- **Proceed autonomously** on routine, reversible work—whether 1 agent or 6 agents are involved.
+- **Pause for user input only when:**
+  1. A **consequential decision** is needed (e.g., major scope/direction pivot, ambiguous strategic trade-off, or significant time/cost commitment), OR
+  2. An **external or destructive action** requires authorization (deploying, pushing to external repos, sending external communications, modifying production systems, or deleting user data).
+- **Agent count alone never triggers an approval pause.**
+
+### C. Proportional Handoffs & Coordination
+- **Atlas** may perform bounded direct work at any stage of a project (initial framing, small synthesis, or a later quick fix) without restarting coordination.
+- Bring in **specialists** when domain depth, independent judgment, or parallel execution adds value—avoiding letting Atlas become a bottleneck on deep specialist work.
+- Bring in **Helm** when workstreams have **dependencies, shared outputs, or integration requirements**.
+- Use `WORKSTREAMS.md` and `handoffs/HANDOFF-*.md` whenever they help agents or humans pick up, coordinate, or verify work—and **always** when quantitative figures, dollar amounts, or multi-agent dependencies must be preserved (`CL-001`).
+
+### D. Version-Bound Review & Post-Approval Targeted Recheck
+- **Routine / bounded work:** Self-check against `BRIEF.md` and constraints.
+- **Independent review (`Gauge`):** Used whenever stakes, complexity, or multi-workstream integration warrant independent verification.
+- **Version-Bound Approval:** Gauge's `STATUS: APPROVED` applies **only to the exact deliverable version reviewed** (recorded by version label, file list, and timestamp/commit in `qa/REVIEW-round-<N>.md` and `BRIEF.md`).
+- **Targeted Recheck Rule:** If **Vex** or any other agent makes a **substantive edit** after Gauge approval (altering numbers, logic, claims, code behavior, or structure), the coordinator MUST run a **targeted Gauge recheck** on the modified files and affected acceptance criteria before delivery.
+- **Review Limits & Escalation (Circuit-Breaker):**
+  - Max **3 rounds** for focused/single-workstream QA; max **4 rounds** for coordinated multi-workstream QA.
+  - Or **2 consecutive rounds** with the same unresolved blocker.
+  - When tripped, Gauge sets `STATUS: ESCALATE_CIRCUIT_BREAKER` and the coordinator escalates a compact decision packet to Atlas / the user.
+
+---
+
+## 4. Standard Project Workspace Layout
+
+Folders and files are created **only as needed**—a solo start only needs `BRIEF.md` and its first artifact:
 
 ```text
 projects/<YYYY-MM-DD>-<project-slug>/
-├── BRIEF.md                 # Written by Atlas: goal, DoD, constraints, staffing, must-keep facts
-├── WORKSTREAMS.md           # Written by Helm: task DAG, owners, dependencies, output paths
-├── STATUS.md                # Maintained by Helm: live compact digest (owner, state, next action)
-├── handoffs/
-│   ├── HANDOFF-01-scout.md  # Structured handoff contracts between bots
-│   └── HANDOFF-02-ledger.md
-├── artifacts/               # Working files, code, data, slides, drafts
-├── qa/
-│   ├── REVIEW-round-1.md    # Gauge QA reports (CHANGES_REQUIRED / APPROVED)
+├── BRIEF.md                 # Single durable source of project state (required for continuity)
+├── artifacts/               # Working files, prototypes, research, models, drafts
+├── WORKSTREAMS.md           # Added when Helm coordinates dependent workstreams
+├── STATUS.md                # Optional live coordination digest while Helm is active
+├── handoffs/                # Added when multi-agent / quantitative handoffs need preservation
+│   └── HANDOFF-01-<bot>.md
+├── qa/                      # Added when Gauge or Vex reviews deliverables
+│   ├── REVIEW-round-1.md    # Version-bound QA report (full or targeted recheck)
 │   └── REDTEAM-vex.md       # Optional Vex challenge report
-└── FINAL_DELIVERABLE/       # Clean client-ready outputs handed to the user
+└── FINAL_DELIVERABLE/       # Client-ready outputs handed to the user
 ```
 
 ---
 
-## 4. What Changed From Your Previous Setup
+## 5. Evolution From v2 to v3
 
-| Area | Previous Setup | New Setup (v2) |
+| Area | v2 (Fixed Tiers) | v3 (Composable Workflows) |
 | :--- | :--- | :--- |
-| **Coordinator Bottleneck** | Atlas scoped, coordinated, routed QA, and often ended up doing IC work itself | **2-Tier Partner (`Atlas`) + Engagement Manager (`Helm`)**; Atlas solos *only* Tier 0 simple tasks |
-| **Ops Overhead** | 3 separate admin bots (`Client Intake`, `Proposal & Scope`, `Delivery & Status`) | Consolidated into **Atlas** (Intake/SOW) + **Helm** (Delivery/Status) with templates — fewer handoff hops |
-| **Roster Coverage** | Missing dedicated Strategy/Architect, deep Researcher, Visual/Deck Designer, EM, Red-Team, and Misc | Full **14-bot bench** covering all business + tech gaps + `Relay` (Misc/Generalist) |
-| **Approval Friction** | Staffing plan approval required on every job | **Tiered autonomy**: Tier 0 & Tier 1 auto-run; Tier 2 pauses once at SOW/Staffing |
-| **QA & Completion** | Gauge reviewed once at the end and routed through Atlas | **Reviewer-gated loop**: Gauge prompts Helm directly until `APPROVED` (with circuit-breaker) |
+| **Workflow Selection** | Fixed `Tier 0 / Tier 1 / Tier 2` with overlap at 3 bots | Five composable capabilities (`Start`, `Resume`, `Execute`, `Coordinate`, `Review`) scaled to the current request |
+| **Atlas Execution** | Forbidden from doing any IC work on Tier 1/2 projects | Can do bounded work directly at any point; delegates when expertise, independence, or parallelism adds value |
+| **Project State** | Split across `BRIEF.md` and `STATUS.md` | Single durable source of truth in `BRIEF.md` for seamless cross-session resume |
+| **Approval Gates** | Coupled to Tier 2 / agent count | Strictly consequence-based (consequential decisions or external/destructive actions only) |
+| **Post-Approval Edits** | Informal re-verify note | Explicit **version-bound** Gauge approval; any post-approval substantive edit triggers a **targeted recheck** |

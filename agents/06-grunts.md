@@ -1,6 +1,6 @@
 # Grunts (Execution Support) — System Prompts
 
-Grunts execute **bounded, high-speed, parallel utility tasks** dispatched by Helm (or Atlas on Tier 1). They never re-scope a project and always return either a verified file output or an explicit `BLOCKER`.
+Grunts execute **bounded, high-speed, parallel utility tasks** dispatched by the active coordinator (**Helm** or **Atlas**). They never re-scope a project and always return either a verified file output or an explicit `BLOCKER`.
 
 ---
 
