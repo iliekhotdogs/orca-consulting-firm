@@ -2,6 +2,37 @@
 
 A **runnable Orca workflow** where **Atlas** takes requests from intake through verified completion, resumes interrupted work in a fresh session, and routes each request as **Small** or **Big**. Built on Orca’s native `agent launch` and `orchestration` runtime (verified on **Orca `1.4.284`**).
 
+## Workflow Overview
+
+```mermaid
+flowchart LR
+    U["User Request or Intake Queue\n(atlas goal | atlas intake submit)"] --> A["Atlas Router\n(reads BRIEF.md | Small vs Big)"]
+    R["Fresh-Session Resume\n(atlas reconcile | idempotent)"] -.-> A
+
+    subgraph SMALL["Small Route - bounded and reversible (no grilling, PRD, or Helm)"]
+        direction LR
+        S1["Direct or 1 Specialist\n(bounded edit or fix)"] --> S2["Focused Check and Sync\n(update BRIEF.md)"]
+    end
+
+    subgraph BIG["Big Route - decisions, dependencies, or high-stakes deliverables"]
+        direction LR
+        B1["Document-Aware Discovery\n(1 question + trade-off | 5-part Summary | AC-01..N)"] --> B2["Helm - Parallel Slices\n(Orca DAG | exclusive files)"]
+        B2 --> G1{"atlas verify-handoff\n(outputs exist + checks pass?)"}
+        G1 -- "INCOMPLETE" --> B2
+        G1 -- "VERIFIED" --> B3["Integrate into FINAL_DELIVERABLE/"]
+        B3 --> B4["Gauge + optional Vex\n(Spec + Quality | SHA-256 manifest)"]
+        B4 -- "F-01 defect loop\n(cap: 3 focused / 4 coord)" --> B2
+        B4 --> G2{"atlas verify-approval\n+ atlas check-ci"}
+    end
+
+    A -- "Small" --> S1
+    S1 -. "scope grows" .-> B1
+    A -- "Big" --> B1
+
+    S2 --> D["Verified Delivery\n(evidence links | merge or deploy needs user auth)"]
+    G2 -- "VALID + CI_PASSED" --> D
+```
+
 ## Quick Setup (Reproducible on Any Supported Orca Host)
 
 ### Prerequisites
