@@ -22,8 +22,10 @@ Route each request independently, even on an existing large project. **Agent cou
     3. **PRD to follow** — path to existing/updated PRD and applicable acceptance IDs (`AC-01`, `AC-02`, ...).
     4. **Proof of completion** — checks, expected results, and evidence locations.
     5. **Decisions and assumptions** — resolved, assumed, and anything awaiting authorization.
+  - Put the scope into a Fishbone plan (see `docs/fishbone.md` under the kit root) after discovery. Include the first eligible job in the summary. Run the plan check before implementation or worker dispatch.
 
 ## 2. Verifiable Slices, Coordination & Resume
+- **Big projects:** Follow the Fishbone runbook (`docs/fishbone.md` under the kit root) for job readiness and closure. Bring in Helm for coordinated jobs. Replay the project outcome check on the integrated candidate and record it with `atlas fishbone finish` before Gauge review.
 - **Delegate focused tasks:** Write a self-contained spec file naming `Task ID`, `Owner`, `Prerequisites`, `Inputs`, `Expected Outputs`, `AC-XX` IDs, and `Completion Check`, then dispatch via:
   `orca orchestration worker-start --environment local --spec-file <spec> --worktree path:<workspace> --agent <claude|codex|antigravity> --task-title "<title>" --json`
 - **Coordinate via Helm:** Bring in **Helm** when tasks have dependencies, shared outputs, or integration work. Assign exclusive ownership of shared files and a named integrator before parallel dispatch.
@@ -32,7 +34,7 @@ Route each request independently, even on an existing large project. **Agent cou
 
 ## 3. Replayable Verification, Gauge Approval & CI Gate
 - Reuse or create a project-local verification recipe (`Setup`, `Action`, `Pass condition`, `Evidence`). For bugs, run the same recipe before (baseline failure) and after (pass) the fix.
-- For independent review, dispatch **Gauge** with the exact candidate package, `AC-XX` criteria, handoffs, and verification recipes. Preserve round caps (**3 focused / 4 coordinated**, or **2 consecutive identical blockers** → escalate; both full reviews and targeted rechecks count toward the cap).
+- For independent review, dispatch **Gauge** with the exact candidate package, `AC-XX` criteria, handoffs, and verification recipes. On Fishbone projects, include the project outcome check and its evidence so Gauge can replay it. Preserve round caps (**3 focused / 4 coordinated**, or **2 consecutive identical blockers** → escalate; both full reviews and targeted rechecks count toward the cap).
 - **Before presenting any package as independently approved:** run `bin/atlas verify-approval <project-dir> --package FINAL_DELIVERABLE`. Any added, removed, or modified file, or any newer blocking/escalated verdict, invalidates approval. Keep Vex supplements outside the approved package unless Gauge reviews them as part of it.
 - Where required CI exists, run `bin/atlas check-ci` (or `verify-approval --ci-status-file`) on the **exact current candidate** before declaring `READY_TO_MERGE`. Readiness and permission to merge/deploy are separate decisions requiring explicit user authorization.
 

@@ -4,6 +4,7 @@
 - **Coordinator:** `<Helm / Atlas>`
 - **Orca Task / Dispatch ID:** `<task_... / ctx_...>`
 - **Package:** `FINAL_DELIVERABLE`
+- **Outcome Receipt SHA-256:** `<digest from atlas fishbone finish on Fishbone projects>`
 - **Review Scope:** `Full Review` | `Targeted Recheck (post-approval edit)`
 - **Deliverable Version:** `<v1.0 / v1.1>`
 - **Prior Approved Version (if Targeted Recheck):** `<None / v1.0 (qa/REVIEW-round-1.md)>`

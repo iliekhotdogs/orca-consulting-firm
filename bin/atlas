@@ -28,6 +28,8 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import atlas_fishbone as fishbone
+
 KIT_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -198,7 +200,15 @@ def cmd_init(args) -> int:
 
     constraints = args.constraints or "Local-first; no external/destructive actions without explicit user approval"
     route = args.route or "Small"
-    prd_link = args.prd or "None (Small route — no separate PRD required)"
+    prd_link = args.prd or (
+        "Pending discovery (Big route)" if route == "Big" else "None (Small route — no separate PRD required)"
+    )
+    execution_plan = f"{fishbone.MODE_LINE}\n" if route == "Big" else ""
+    next_action = (
+        "Atlas to finish discovery and validate FISHBONE.json before starting work."
+        if route == "Big"
+        else "Atlas to produce the first useful artifact or dispatch a specialist per the user's request."
+    )
     ac_lines = []
     if args.ac:
         for idx, item in enumerate(args.ac, 1):
@@ -218,7 +228,7 @@ def cmd_init(args) -> int:
 - **Active Route:** `{route}`
 - **Current Workflow Mode:** `Direct (Atlas)`
 - **PRD:** `{prd_link}`
-- **Orca Run ID:** `None`
+{execution_plan}- **Orca Run ID:** `None`
 - **Latest QA Approval:** `None`
 - **External / Destructive Actions Permitted:** `None without explicit user approval`
 
@@ -257,7 +267,7 @@ def cmd_init(args) -> int:
 ## 8. Current Status & Next Action
 - **Current Status:** Project initialized; ready for first useful step.
 - **Blockers:** None
-- **Next Useful Action:** `Atlas` to produce the first useful artifact or dispatch a specialist per the user's request.
+- **Next Useful Action:** {next_action}
 """
     brief_path.write_text(content, encoding="utf-8")
     if args.json:
@@ -391,6 +401,8 @@ def reconcile_project(
     run_id: str,
     orca_snapshot: Optional[dict] = None,
     record_retry_task: Optional[str] = None,
+    record_retry_of: Optional[str] = None,
+    persist: bool = True,
 ) -> dict:
     """Reconcile saved handoffs + Orca task/worker state idempotently.
 
@@ -434,12 +446,15 @@ def reconcile_project(
     # Inspect all saved handoffs in project_dir/handoffs/
     verified_handoffs: Dict[str, dict] = {}
     incomplete_handoffs: Dict[str, dict] = {}
+    board = fishbone_summary(project_dir) if fishbone.enabled(project_dir) else None
     handoffs_dir = project_dir / "handoffs"
     if handoffs_dir.is_dir():
         for hf in sorted(handoffs_dir.glob("HANDOFF-*.md")):
             v = verify_handoff_file(project_dir, hf)
             m_tid = re.search(r"-\s*\*\*Workstream / Task ID:\*\*\s*`?([^`\n]+)`?", hf.read_text(encoding="utf-8", errors="replace"))
             tid = m_tid.group(1).strip() if m_tid else hf.stem
+            if board is not None and re.fullmatch(r"FB-[0-9]{2,}", tid):
+                continue
             if v["verified"]:
                 verified_handoffs[tid] = v
             else:
@@ -452,9 +467,13 @@ def reconcile_project(
         workers_by_task.setdefault(tid, []).append(w)
 
     prior_dispatched = set(prior_state.get("retry_dispatched_tasks", []))
-    if record_retry_task:
+    prior_attempts = prior_state.get("retry_dispatched_attempts", {})
+    if record_retry_task and record_retry_of:
+        prior_attempts[record_retry_task] = record_retry_of
+    elif record_retry_task:
         prior_dispatched.add(record_retry_task)
 
+    planned_jobs = {job["id"]: job for job in board.get("jobs", [])} if board is not None else {}
     reconciled_tasks = []
     actions_needed = []
 
@@ -468,21 +487,31 @@ def reconcile_project(
         w_liveness = (latest_worker.get("liveness") or "").lower() if latest_worker else ""
         w_dispatch = latest_worker.get("dispatchId") or latest_worker.get("id") or "" if latest_worker else ""
 
-        # Check if handoff already verified by task ID or title substring
-        matched_verified = verified_handoffs.get(tid)
-        if not matched_verified:
-            for h_tid, hv in verified_handoffs.items():
-                if h_tid in title or title in h_tid:
-                    matched_verified = hv
-                    break
+        # Board jobs use the exact FB title and must have a current receipt.
+        fishbone_task = board is not None and re.match(r"^FB-[0-9]{2,}\b", title)
+        planned_job = planned_jobs.get(title) if fishbone_task else None
+        matched_verified = None
+        if not fishbone_task:
+            matched_verified = verified_handoffs.get(tid)
+            if not matched_verified:
+                for h_tid, hv in verified_handoffs.items():
+                    if h_tid in title or title in h_tid:
+                        matched_verified = hv
+                        break
 
-        if matched_verified:
+        if planned_job and planned_job["status"] == "VERIFIED":
+            decision = "REUSE_VERIFIED_OUTPUT"
+            reason = f"Fishbone receipt is current for {title}."
+        elif matched_verified:
             decision = "REUSE_VERIFIED_OUTPUT"
             reason = f"Verified handoff exists ({Path(matched_verified['handoff']).name}); do not re-run."
-        elif w_state in ACTIVE_WORKER_STATES or w_liveness == "running":
+        elif w_state in ACTIVE_WORKER_STATES or w_liveness == "running" or (fishbone_task and t_state in ACTIVE_WORKER_STATES):
             decision = "WAIT_IN_FLIGHT"
             reason = f"Worker {w_dispatch} is still active ({w_state}/{w_liveness})."
-        elif tid in prior_dispatched:
+        elif fishbone_task and (planned_job is None or planned_job["status"] == "BLOCKED"):
+            decision = "PENDING_DEPS"
+            reason = planned_job["reason"] if planned_job else "Validate the Fishbone plan and use its exact ID as the Orca task title."
+        elif (w_dispatch and prior_attempts.get(tid) == w_dispatch) or (not fishbone_task and tid in prior_dispatched):
             decision = "ALREADY_SCHEDULED_NO_DUPLICATE"
             reason = f"Retry for {tid} was already recorded in reconciliation state; skipping duplicate dispatch."
         elif w_state in SETTLED_WORKER_STATES or w_liveness == "exited" or t_state in {"failed", "stopped", "blocked"}:
@@ -521,10 +550,25 @@ def reconcile_project(
         "verified_handoffs": list(verified_handoffs.keys()),
         "incomplete_handoffs": {k: v["issues"] for k, v in incomplete_handoffs.items()},
         "retry_dispatched_tasks": sorted(prior_dispatched),
+        "retry_dispatched_attempts": prior_attempts,
         "tasks": reconciled_tasks,
         "actions_needed": actions_needed,
     }
-    state_file.write_text(json.dumps(new_state, indent=2) + "\n", encoding="utf-8")
+    if persist:
+        state_file.write_text(json.dumps(new_state, indent=2) + "\n", encoding="utf-8")
+    if board is not None:
+        new_state["fishbone"] = board
+        owned = {
+            task["title"] for task in reconciled_tasks
+            if task["decision"] in {"WAIT_IN_FLIGHT", "ALREADY_SCHEDULED_NO_DUPLICATE", "UNCERTAIN_STATE"}
+        }
+        for job in board.get("jobs", []):
+            if job["id"] in owned and job["status"] in {"READY", "STALE"}:
+                job.update(status="CHECK_ORCA", reason="An Orca attempt is active, scheduled, or unconfirmed")
+        if board.get("next") in owned or orca_error:
+            board["next"] = None if orca_error else next((
+                job["id"] for job in board.get("jobs", []) if job["status"] in {"READY", "STALE"}
+            ), None)
     return new_state
 
 
@@ -535,7 +579,13 @@ def cmd_reconcile(args) -> int:
     snapshot = None
     if args.orca_json:
         snapshot = json.loads(Path(args.orca_json).read_text(encoding="utf-8"))
-    res = reconcile_project(project_dir, run_id, orca_snapshot=snapshot, record_retry_task=args.mark_dispatched)
+    if args.retry_of and not args.mark_dispatched:
+        print("--retry-of requires --mark-dispatched", file=sys.stderr)
+        return 2
+    res = reconcile_project(
+        project_dir, run_id, orca_snapshot=snapshot,
+        record_retry_task=args.mark_dispatched, record_retry_of=args.retry_of,
+    )
     if args.json:
         print(json.dumps(res, indent=2))
     else:
@@ -545,6 +595,8 @@ def cmd_reconcile(args) -> int:
             print(f"  Incomplete handoffs: {list(res['incomplete_handoffs'].keys())}")
         for t in res["tasks"]:
             print(f"  - {t['task_id']} ({t['title']}): {t['decision']} — {t['reason']}")
+        if "fishbone" in res:
+            print_fishbone(res["fishbone"])
         if not res["actions_needed"]:
             print("  Actions needed:      None (idempotent — no duplicate dispatch)")
     return 0
@@ -569,8 +621,11 @@ def cmd_status(args) -> int:
         return 1
 
     result = dict(target)
+    project_dir = Path(target["path"])
     if args.reconcile:
-        result["orca_reconcile"] = reconcile_project(Path(target["path"]), target.get("run_id") or "None")
+        result["orca_reconcile"] = reconcile_project(project_dir, target.get("run_id") or "None")
+    elif fishbone.enabled(project_dir):
+        result["fishbone"] = fishbone_summary(project_dir)
 
     if args.json:
         print(json.dumps(result, indent=2))
@@ -582,10 +637,84 @@ def cmd_status(args) -> int:
         print(f"Orca Run:    {result['run_id'] or 'None'}")
         print(f"QA Approval: {result['qa_status']}")
         print(f"Next Action: {result['next_action']}")
+        if "fishbone" in result:
+            print_fishbone(result["fishbone"])
         if "orca_reconcile" in result:
             print("Orca Reconcile:")
             print(json.dumps(result["orca_reconcile"], indent=2))
     return 0
+
+
+def fishbone_summary(project_dir: Path) -> dict:
+    try:
+        return fishbone.inspect(project_dir)
+    except (OSError, ValueError) as error:
+        return {"error": str(error), "complete": False, "next": None}
+
+
+def print_fishbone(state: dict) -> None:
+    if "error" in state:
+        print(f"Fishbone: {state['error']}")
+        return
+    print(f"Outcome: {state['outcome']}")
+    print(f"Outcome check: {state['outcome_check']}")
+    for job in state["jobs"]:
+        print(f"  {job['id']} [{job['status']}] {job['title']} ({job['owner']}) — {job['reason']}")
+    if "outcome_receipt" in state:
+        print(f"Outcome receipt SHA-256: {state['outcome_receipt']}")
+    print(f"Next job: {state['next'] or ('Outcome check and Gauge review' if state['complete'] else 'Resolve blockers')}")
+
+
+def cmd_fishbone(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    state = fishbone_summary(project_dir)
+    if "error" not in state:
+        if args.fishbone_command == "close":
+            try:
+                fishbone.record_verification(project_dir, args.job, verify_handoff_file)
+                state = fishbone_summary(project_dir)
+                if not any(job["id"] == args.job and job["status"] == "VERIFIED" for job in state.get("jobs", [])):
+                    state["error"] = state.get("error", "Job evidence changed during verification")
+            except (OSError, ValueError) as error:
+                state["error"] = str(error)
+        elif args.fishbone_command == "finish":
+            try:
+                manifest = collect_digests(["FINAL_DELIVERABLE"], project_dir)
+                if not manifest:
+                    raise ValueError("Build FINAL_DELIVERABLE/ before recording the project outcome")
+                digest = compute_manifest_digest(manifest)
+                fishbone.finish(project_dir, state, digest)
+                state["outcome_receipt"] = fishbone.outcome_receipt(project_dir, state, digest)
+            except (OSError, ValueError) as error:
+                state["error"] = str(error)
+        elif args.fishbone_command == "ready":
+            job = next((job for job in state["jobs"] if job["id"] == args.job), None)
+            if job is None:
+                state["error"] = f"Unknown job: {args.job}"
+            elif job["status"] not in {"READY", "STALE"}:
+                state["error"] = f"{args.job} is {job['status']}: {job['reason']}"
+            else:
+                run = parse_project_summary(project_dir)["run_id"]
+                if args.orca_json or (run and run != "None"):
+                    try:
+                        snapshot = json.loads(Path(args.orca_json).read_text(encoding="utf-8")) if args.orca_json else None
+                        reconciled = reconcile_project(project_dir, run, orca_snapshot=snapshot, persist=False)
+                        state = reconciled["fishbone"]
+                        if reconciled["orca_error"]:
+                            raise ValueError(f"Cannot confirm Orca attempt state: {reconciled['orca_error']}")
+                        if "error" not in state:
+                            current_job = next((job for job in state["jobs"] if job["id"] == args.job), None)
+                            if current_job is None:
+                                raise ValueError(f"Unknown job: {args.job}")
+                            if current_job["status"] not in {"READY", "STALE"}:
+                                raise ValueError(current_job["reason"])
+                    except (OSError, ValueError) as error:
+                        state["error"] = str(error)
+    if args.json:
+        print(json.dumps(state, indent=2))
+    else:
+        print_fishbone(state)
+    return 2 if "error" in state else 0
 
 
 def cmd_digest(args) -> int:
@@ -763,6 +892,16 @@ def verify_approval(
         else:
             target_package = parsed_all[-1]["package"]
 
+    plan = None
+    if target_package == "FINAL_DELIVERABLE" and fishbone.enabled(project_dir):
+        plan = fishbone_summary(project_dir)
+        if not plan["complete"]:
+            pending = ", ".join(
+                f"{job['id']} ({job['status']})" for job in plan.get("jobs", []) if job["status"] != "VERIFIED"
+            )
+            detail = plan.get("error") or pending
+            return 2, {"valid": False, "code": "FISHBONE_INCOMPLETE", "message": detail}
+
     # Filter to reviews belonging to target_package (reports for a separate package must not supersede it)
     matching = [r for r in parsed_all if normalize_rel_path(r["package"]) == target_package]
     if not matching:
@@ -860,6 +999,16 @@ def verify_approval(
         "ready_to_merge": None,
         "merge_authorized": False,  # Always requires explicit user permission
     }
+
+    if valid and plan is not None:
+        try:
+            receipt = fishbone.outcome_receipt(project_dir, plan, compute_manifest_digest(actual_digests))
+            review_text = Path(latest["path"]).read_text(encoding="utf-8")
+            if not re.search(rf"^- \*\*Outcome Receipt SHA-256:\*\* `?{receipt}`?[ \t]*$", review_text, re.M):
+                raise ValueError("Gauge must record the current Outcome Receipt SHA-256 in the review")
+        except (OSError, ValueError) as error:
+            output.update(valid=False, code="FISHBONE_OUTCOME_UNVERIFIED", message=str(error))
+            return 2, output
 
     # Optional CI gate check
     if valid and ci_status_file:
@@ -1319,7 +1468,7 @@ def main() -> int:
     known_subcommands = {
         "doctor", "init", "projects", "status", "digest",
         "verify-approval", "verify-handoff", "reconcile", "check-ci",
-        "intake", "run",
+        "fishbone", "intake", "run",
     }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
@@ -1363,9 +1512,27 @@ def main() -> int:
     p_rec.add_argument("project_dir", help="Path to project folder")
     p_rec.add_argument("--run-id", help="Override Orca run ID")
     p_rec.add_argument("--orca-json", help="Optional JSON snapshot file of {tasks, workers} for offline reconciliation")
-    p_rec.add_argument("--mark-dispatched", help="Record a task ID as retry-dispatched to prevent duplicate dispatch")
+    p_rec.add_argument("--mark-dispatched", help="Record a retry dispatch for a task")
+    p_rec.add_argument("--retry-of", help="Predecessor dispatch ID for this retry marker")
     p_rec.add_argument("--json", action="store_true")
     p_rec.set_defaults(func=cmd_reconcile)
+
+    p_fishbone = sub.add_parser("fishbone", help="Inspect and verify Big-project jobs")
+    fishbone_commands = p_fishbone.add_subparsers(dest="fishbone_command", required=True)
+    for name, help_text in [
+        ("show", "Validate the plan and show job readiness"),
+        ("ready", "Check that a job may be worked on"),
+        ("close", "Record a job's verified handoff and evidence"),
+        ("finish", "Record the project outcome check before Gauge review"),
+    ]:
+        command = fishbone_commands.add_parser(name, help=help_text)
+        command.add_argument("project_dir", help="Path to project folder")
+        if name in {"ready", "close"}:
+            command.add_argument("job", help="Fishbone job ID")
+        if name == "ready":
+            command.add_argument("--orca-json", help="Optional offline snapshot of Orca tasks and workers")
+        command.add_argument("--json", action="store_true")
+        command.set_defaults(func=cmd_fishbone)
 
     p_dig = sub.add_parser("digest", help="Compute sha256 digests for deliverable files/directories")
     p_dig.add_argument("paths", nargs="+", help="Files or directories to hash")

@@ -11,7 +11,7 @@ Atlas routes the **current request** (even inside an existing large project). Ag
 | Route | When to Choose | Workflow |
 | :--- | :--- | :--- |
 | **Small** | Clear outcome, bounded & reversible change, verifiable by a focused check. | Read context → execute directly or delegate 1 focused task → run check → report result & update `BRIEF.md`. Skip formal grilling, new PRD, and Helm. |
-| **Big** | Unresolved consequential decisions, expensive rework, dependent deliverables, or high-stakes outcomes. | Inspect context → document-aware grilling (1 consequential question at a time with recommended answer & trade-off) → post & save 5-part **Execution Summary** with `AC-01` IDs → execute in verifiable slices (Helm for coordination) → Gauge independent review. |
+| **Big** | Unresolved consequential decisions, expensive rework, dependent deliverables, or high-stakes outcomes. | Inspect context → document-aware grilling (1 consequential question at a time with recommended answer & trade-off) → post & save 5-part **Execution Summary** with `AC-01` IDs → [Fishbone jobs](docs/fishbone.md) (Helm for coordination) → project outcome check → Gauge independent review. |
 
 - **Mid-flight escalation:** If a Small request affects a shared contract, an approved claim, or a consequential decision, record the change in `BRIEF.md` and move remaining work to Big while preserving completed outputs.
 - **Small edit on an approved package:** Still follows §5 Approval rules (targeted Gauge recheck, no Helm run required).
