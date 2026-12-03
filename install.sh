@@ -39,11 +39,16 @@ ln -s "$KIT_ROOT/bin/atlas" "$ATLAS_LINK"
 echo "  Linked CLI:      $ATLAS_LINK -> $KIT_ROOT/bin/atlas"
 
 # 2. Copy skill, rules, and bot profiles into ~/.agents/skills/atlas (no clone-path dependency)
+rm -rf "$SKILL_DEST/bots"
 mkdir -p "$SKILL_DEST/bots"
 cp "$KIT_ROOT/RULES.md" "$SKILL_DEST/RULES.md"
 cp "$KIT_ROOT/models.yaml" "$SKILL_DEST/models.yaml"
 cp "$KIT_ROOT/atlas.toml" "$SKILL_DEST/atlas.toml"
 cp "$KIT_ROOT/bots/"*.yaml "$SKILL_DEST/bots/"
+if [[ -d "$KIT_ROOT/bots/optional" ]]; then
+  mkdir -p "$SKILL_DEST/bots/optional"
+  cp "$KIT_ROOT/bots/optional/"*.yaml "$SKILL_DEST/bots/optional/"
+fi
 if [[ -f "$KIT_ROOT/bots/INDEX.md" ]]; then
   cp "$KIT_ROOT/bots/INDEX.md" "$SKILL_DEST/bots/INDEX.md"
 fi

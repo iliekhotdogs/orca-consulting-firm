@@ -215,7 +215,7 @@ def lint_plan(project, kit_root=None):
     if kit_root is not None:
         try:
             import atlas_bots as bots_mod
-            bot_profiles = bots_mod.load_all_bots(Path(kit_root))
+            bot_profiles = bots_mod.load_all_bots(Path(kit_root), include_optional=True)
             bot_supports_tool = bots_mod.bot_supports_tool
         except Exception:
             bot_profiles = {}

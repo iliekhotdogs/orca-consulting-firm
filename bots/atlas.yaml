@@ -12,7 +12,9 @@ context:
   - "{kit_root}/RULES.md"
 prompt: |
   Route requests as Small, Focused, or Big per RULES.md.
-  Small: execute directly in this session with zero extra files.
-  Focused/Big: grill on open decisions, cut Fishbone jobs, dispatch scoped bots.
-  Verify handoffs and approvals before reporting done. Stop.
+  Own discovery, proposals, status, and Small tasks directly in this session.
+  Focused/Big: grill on open decisions, cut Fishbone jobs, and dispatch bots yourself (flat 1-hop).
+  Pass --brief BRIEF.md to workers (never to fresh-context QA); fan out scout/forge instances safely.
+  Use separate Git worktrees for parallel forge workers; escalate tier via --tier when needed.
+  Verify handoffs and Gauge approval before reporting done. Stop.
 writes_scope: projects/

@@ -1238,7 +1238,10 @@ def cmd_bots(args) -> int:
         if args.json:
             print(json.dumps({"valid": ok, "errors": errors}, indent=2))
         elif ok:
-            print(f"BOTS LINT OK ({len(bots.load_all_bots(kit_root))} profile(s) verified)")
+            all_profs = bots.load_all_bots(kit_root, include_optional=True)
+            active_cnt = sum(1 for p in all_profs.values() if not p.get("_optional"))
+            opt_cnt = len(all_profs) - active_cnt
+            print(f"BOTS LINT OK ({active_cnt} active, {opt_cnt} optional profile(s) verified)")
         else:
             print("BOTS LINT FAILED:")
             for err in errors:
@@ -1251,24 +1254,65 @@ def cmd_bots(args) -> int:
         else:
             print(f"Generated {kit_root / 'bots' / 'INDEX.md'}")
         return 0
-    profiles = bots.load_all_bots(kit_root)
+    include_opt = bool(getattr(args, "all", False))
+    profiles = bots.load_all_bots(kit_root, include_optional=include_opt)
     if args.json:
         print(json.dumps(profiles, indent=2))
     else:
         for name, prof in sorted(profiles.items()):
             allow = ", ".join(str(t) for t in ((prof.get("tools") or {}).get("allow") or []))
-            print(f"- {name} ({prof.get('agent')}/{prof.get('model')}): {prof.get('role')} | tools: {allow}")
+            opt_tag = " [optional]" if prof.get("_optional") else ""
+            print(f"- {name}{opt_tag} ({prof.get('agent')}/{prof.get('model')}): {prof.get('role')} | tools: {allow}")
     return 0
+
+
+def _mark_terminal_released(receipt_dir: Path, handle: str) -> None:
+    if not handle or not receipt_dir.is_dir():
+        return
+    for rf in receipt_dir.glob("*.json"):
+        try:
+            data = json.loads(rf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(data, dict) and data.get("terminal_handle") == handle and not data.get("released"):
+            data["released"] = True
+            atomic_write_json(rf, data)
+
+
+def _find_worktree_conflict(receipt_dir: Path, bot_name: str, worktree_sel: str, launch_key: str) -> Optional[str]:
+    if not worktree_sel or not receipt_dir.is_dir():
+        return None
+    for rf in sorted(receipt_dir.glob("*.json")):
+        try:
+            data = json.loads(rf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        if (
+            data.get("bot") == bot_name
+            and not data.get("dry_run")
+            and not data.get("released")
+            and not data.get("error")
+            and (data.get("terminal_handle") or data.get("orca"))
+            and data.get("launch_key") != launch_key
+            and data.get("worktree_selector") == worktree_sel
+        ):
+            return str(data.get("launch_key") or rf.stem)
+    return None
 
 
 def cmd_dispatch(args) -> int:
     workspace = Path(args.workspace).resolve()
     cfg = bots.load_config(KIT_ROOT)
     budgets = cfg.get("budgets") or {}
+    receipt_dir = workspace / ".atlas" / "receipts"
 
     if args.release_terminal:
         orca = resolve_orca_bin()
         res = run_cmd([orca, "terminal", "close", "--terminal", args.release_terminal, "--json"])
+        if res.returncode == 0:
+            _mark_terminal_released(receipt_dir, args.release_terminal)
         if res.stdout:
             print(res.stdout.strip())
         if res.stderr:
@@ -1280,6 +1324,7 @@ def cmd_dispatch(args) -> int:
         return 2
 
     t0 = time.monotonic()
+    brief_path = Path(args.brief).resolve() if getattr(args, "brief", None) else None
     work_order = Path(args.work_order).resolve() if args.work_order else None
     input_paths = [Path(p).resolve() for p in (args.input or [])]
     try:
@@ -1288,8 +1333,10 @@ def cmd_dispatch(args) -> int:
             args.bot,
             workspace,
             job_id=args.job or "",
+            brief=brief_path,
             work_order=work_order,
             inputs=input_paths,
+            model_tier=getattr(args, "tier", None) or "",
             run_id=args.run_id or "",
             task_id=args.task_id or "",
             worktree=args.worktree or "",
@@ -1311,13 +1358,14 @@ def cmd_dispatch(args) -> int:
     if budget_warning:
         print(f"WARNING: {budget_warning}", file=sys.stderr)
 
-    receipt_dir = workspace / ".atlas" / "receipts"
     receipt_dir.mkdir(parents=True, exist_ok=True)
-    receipt_key = args.job or args.bot
+    receipt_key = plan["launch_key"]
     receipt: Dict[str, object] = {
         "bot": plan["bot"],
+        "launch_key": plan["launch_key"],
         "agent": plan["agent"],
         "model": plan["model"],
+        "model_tier": plan["model_tier"],
         "job_id": args.job or "",
         "route": route,
         "context_budget": plan["context_budget"],
@@ -1326,6 +1374,9 @@ def cmd_dispatch(args) -> int:
         "orca_commands": plan["orca_commands"],
         "unenforced": plan["unenforced"],
         "budget_warning": budget_warning,
+        "worktree_warning": None,
+        "worktree_selector": args.worktree or f"path:{workspace}",
+        "released": False,
         "dry_run": bool(args.dry_run),
         "timestamp": utc_now_iso(),
     }
@@ -1339,9 +1390,11 @@ def cmd_dispatch(args) -> int:
             print(json.dumps(receipt, indent=2))
         else:
             print(
-                f"DISPATCH DRY-RUN [{plan['bot']}] agent={plan['agent']} model={plan['model']} | "
+                f"DISPATCH DRY-RUN [{plan['bot']}] key={plan['launch_key']} agent={plan['agent']} "
+                f"model={plan['model']} (tier={plan['model_tier']}) | "
                 f"budget: prompt_tokens_est={cb['prompt_tokens_est']}, tools={cb['tool_count']}, "
-                f"mcp={cb['mcp_count']}, injected_bytes={cb['injected_file_bytes']}"
+                f"mcp={cb['mcp_count']}, injected_bytes={cb['injected_file_bytes']}, "
+                f"brief={cb['brief_injected']}, fresh_qa={cb['fresh_context_enforced']}"
             )
             if plan["unenforced"]:
                 print(f"  UNENFORCED: {','.join(plan['unenforced'])}")
@@ -1351,6 +1404,21 @@ def cmd_dispatch(args) -> int:
 
     orca = resolve_orca_bin()
     worktree_sel = resolve_orca_worktree(orca, workspace, args.worktree or "")
+    receipt["worktree_selector"] = worktree_sel
+    if plan.get("writes_scope") == "job":
+        conflict = _find_worktree_conflict(receipt_dir, plan["bot"], worktree_sel, plan["launch_key"])
+        if conflict:
+            wt_warn = (
+                f"Parallel {plan['bot']} dispatch shares worktree '{worktree_sel}' with active dispatch '{conflict}'. "
+                f"Use a separate Git worktree (--worktree) for concurrent coding workers."
+            )
+            receipt["worktree_warning"] = wt_warn
+            if getattr(args, "strict_worktree", False):
+                receipt["error"] = "worktree-conflict"
+                atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
+                print(f"ERROR: {wt_warn}", file=sys.stderr)
+                return 2
+            print(f"WARNING: {wt_warn}", file=sys.stderr)
     raw_orca: Dict[str, object] = {}
 
     if not plan["unenforced"]:
@@ -1766,6 +1834,8 @@ def main() -> int:
     ]:
         bp = bots_sub.add_parser(bcmd, help=bhelp)
         bp.add_argument("--kit-root", help="Override kit root directory (for testing)")
+        if bcmd == "list":
+            bp.add_argument("--all", action="store_true", help="Include optional profiles from bots/optional/")
         bp.add_argument("--json", action="store_true")
         bp.set_defaults(func=cmd_bots)
 
@@ -1773,11 +1843,14 @@ def main() -> int:
     p_disp.add_argument("bot", nargs="?", help="Bot profile name (e.g., forge, scout, gauge)")
     p_disp.add_argument("--workspace", default=".", help="Workspace directory")
     p_disp.add_argument("--job", help="Fishbone job ID (e.g., FB-01)")
+    p_disp.add_argument("--brief", help="Path to shared curated BRIEF.md (skipped automatically for fresh-context reviewers)")
     p_disp.add_argument("--work-order", help="Path to job work order file")
     p_disp.add_argument("--input", action="append", help="Declared input file path (repeatable)")
+    p_disp.add_argument("--tier", help="Override model tier from models.yaml for this dispatch (e.g., deep, balanced, fast)")
     p_disp.add_argument("--run-id", help="Orca run ID")
     p_disp.add_argument("--task-id", help="Orca task ID")
     p_disp.add_argument("--worktree", help="Explicit Orca worktree selector")
+    p_disp.add_argument("--strict-worktree", action="store_true", help="Fail instead of warning if another live coding worker uses the same worktree")
     p_disp.add_argument("--route", default="Focused", choices=["Small", "Focused", "Big"])
     p_disp.add_argument("--files-created", type=int, default=0, help="Files created so far for budget check")
     p_disp.add_argument("--release-terminal", help="Release/close an Orca terminal handle after verification")

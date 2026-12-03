@@ -12,9 +12,9 @@ Normative rules live in **[`RULES.md`](RULES.md)**.
 - `bin/atlas_intake.py` — Optional intake queue and read-only GitHub connector (loaded only when `[intake] enabled = true` in `atlas.toml`).
 
 ## Scoped Launch Topology (Orca 1.4.284)
-Because `orca orchestration worker-start` does not accept per-worker tool/MCP/prompt flags, `atlas dispatch` scopes the agent CLI inside an Orca terminal and attaches it as a supervised worker:
-1. `atlas dispatch` emits `.atlas/gen/<bot>.{mcp.json,settings.json,prompt.md}` and logs the context budget.
+Because `orca orchestration worker-start` does not accept per-worker tool/MCP/prompt flags, `atlas dispatch` scopes the agent CLI inside an Orca terminal and attaches it as a supervised worker (flat 1-hop dispatch owned by `atlas`; optional `helm`/`vex` profiles live in `bots/optional/`):
+1. `atlas dispatch` atomically emits instance-keyed `.atlas/gen/<bot>-<job_id>.{mcp.json,settings.json,prompt.md}` (safe for parallel same-bot instances such as `scout` × N or `forge` × N), injects `--brief BRIEF.md` for workers (stripped automatically for `fresh_context: true` reviewers), supports `--tier` overrides, warns on shared `forge` worktrees, and logs the context budget.
 2. `orca terminal create --worktree <ws> --title "<bot> <job>" --json --command "<scoped CLI>"`
 3. `orca terminal wait --terminal <handle> --for tui-idle --json` (fails fast on `agent-trust-workspace`).
 4. `orca orchestration worker-start --environment local --task <task> --run <run> --terminal <handle> --json`
-5. After `atlas fishbone close` verifies outputs, `atlas dispatch --release-terminal <handle>` closes the terminal.
+5. After `atlas fishbone close` verifies outputs, `atlas dispatch --release-terminal <handle>` closes the terminal and marks the receipt released.

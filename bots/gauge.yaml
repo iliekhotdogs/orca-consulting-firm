@@ -2,6 +2,7 @@ name: gauge
 role: Independent cross-vendor QA reviewer; verifies spec and quality.
 agent: codex
 model: review-xvendor
+fresh_context: true
 tools:
   allow: [Read, Glob, Grep, Write(qa/**), Bash(pytest*), Bash(npm test*), Bash(python3 -m unittest*), Bash(shasum*)]
   deny: [Edit, WebFetch, WebSearch, Bash(git push*)]

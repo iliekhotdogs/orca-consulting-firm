@@ -12,6 +12,6 @@ context:
   - "{job.inputs}"
 prompt: |
   Gather verifiable facts and primary sources for the work order.
-  Write findings with URLs and quotes only under research/.
-  Do not edit source code or run shell commands. Write the handoff. Stop.
+  Write findings with URLs and quotes only to your assigned research/ path (disjoint across parallel scouts).
+  Do not edit source code, run shell commands, or spawn workers. Write the handoff. Stop.
 writes_scope: research/

@@ -3,8 +3,11 @@
 import json
 import re
 import shlex
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+from atlas_io import atomic_write_text
 
 KNOWN_BASE_TOOLS = {
     "Read",
@@ -222,7 +225,12 @@ def parse_tool_base(tool_spec: str) -> str:
     return m.group(1) if m else ""
 
 
-def load_all_bots(kit_root: Path) -> Dict[str, Dict[str, Any]]:
+def _sanitize_key(raw: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw.strip()).strip(".-")
+    return cleaned or uuid.uuid4().hex[:8]
+
+
+def load_all_bots(kit_root: Path, *, include_optional: bool = False) -> Dict[str, Dict[str, Any]]:
     bots_dir = kit_root / "bots"
     profiles: Dict[str, Dict[str, Any]] = {}
     if not bots_dir.is_dir():
@@ -231,7 +239,18 @@ def load_all_bots(kit_root: Path) -> Dict[str, Dict[str, Any]]:
         data = parse_simple_yaml(yf.read_text(encoding="utf-8"))
         name = data.get("name") or yf.stem
         data["_path"] = str(yf)
+        data["_optional"] = False
         profiles[name] = data
+    if include_optional:
+        opt_dir = bots_dir / "optional"
+        if opt_dir.is_dir():
+            for yf in sorted(opt_dir.glob("*.yaml")):
+                data = parse_simple_yaml(yf.read_text(encoding="utf-8"))
+                name = data.get("name") or yf.stem
+                data["_path"] = str(yf)
+                data["_optional"] = True
+                if name not in profiles:
+                    profiles[name] = data
     return profiles
 
 
@@ -260,11 +279,11 @@ def capability_signature(profile: Dict[str, Any]) -> Tuple:
 
 
 def lint_bots(kit_root: Path) -> Tuple[bool, List[str]]:
-    """Validate all bots/*.yaml per v5 §3.1 rules."""
+    """Validate all bots/*.yaml (and bots/optional/*.yaml) per v5 rules."""
     errors: List[str] = []
     models_cfg = load_models(kit_root)
     configured_mcp = set((models_cfg.get("mcp_servers") or {}).keys())
-    profiles = load_all_bots(kit_root)
+    profiles = load_all_bots(kit_root, include_optional=True)
     if not profiles:
         return False, ["No bot profiles found in bots/*.yaml"]
 
@@ -306,12 +325,24 @@ def lint_bots(kit_root: Path) -> Tuple[bool, List[str]]:
         else:
             seen_sigs[sig] = name
 
+        # 6. Flat 1-hop dispatch: only atlas in active bench may dispatch via atlas/orca CLI
+        if not prof.get("_optional") and name != "atlas":
+            allow_specs = [str(x) for x in (tools.get("allow") or [])]
+            for spec in allow_specs:
+                if spec.startswith("Bash(atlas") or spec.startswith("Bash(orca orchestration"):
+                    errors.append(
+                        f"{name}: active specialist may not hold dispatch tool '{spec}' "
+                        f"(move coordinator profiles to bots/optional/)"
+                    )
+
     return len(errors) == 0, errors
 
 
 def generate_index(kit_root: Path) -> str:
-    """Generate bots/INDEX.md with one line per bot (name — role — tools summary)."""
-    profiles = load_all_bots(kit_root)
+    """Generate bots/INDEX.md with one line per active bot (name — role — tools summary)."""
+    profiles = load_all_bots(kit_root, include_optional=False)
+    all_profiles = load_all_bots(kit_root, include_optional=True)
+    optional_names = sorted(n for n, p in all_profiles.items() if p.get("_optional"))
     lines = [
         "# Bot Index (`bots/INDEX.md`)",
         "",
@@ -324,9 +355,13 @@ def generate_index(kit_root: Path) -> str:
         tools_summary = ", ".join(str(t) for t in allow) if allow else "none"
         tier = prof.get("model", "")
         agent = prof.get("agent", "")
-        lines.append(f"- **{name}** ({agent}/{tier}) — {role} — tools: `{tools_summary}`")
+        suffix = " [fresh-context]" if prof.get("fresh_context") else ""
+        lines.append(f"- **{name}** ({agent}/{tier}){suffix} — {role} — tools: `{tools_summary}`")
+    if optional_names:
+        lines.append("")
+        lines.append(f"Optional profiles in `bots/optional/` (explicit opt-in only): `{', '.join(optional_names)}`.")
     content = "\n".join(lines) + "\n"
-    (kit_root / "bots" / "INDEX.md").write_text(content, encoding="utf-8")
+    atomic_write_text(kit_root / "bots" / "INDEX.md", content)
     return content
 
 
@@ -353,35 +388,43 @@ def build_scoped_launch(
     workspace: Path,
     *,
     job_id: str = "",
+    brief: Optional[Path] = None,
     work_order: Optional[Path] = None,
     inputs: Optional[List[Path]] = None,
+    model_tier: str = "",
     run_id: str = "",
     task_id: str = "",
     worktree: str = "",
 ) -> Dict[str, Any]:
-    """Generate scoped CLI artifacts, compute context budget, and return Orca launch commands."""
-    profiles = load_all_bots(kit_root)
+    """Generate collision-free scoped CLI artifacts, compute context budget, and return Orca launch commands."""
+    profiles = load_all_bots(kit_root, include_optional=True)
     if bot_name not in profiles:
         raise ValueError(f"Unknown bot profile: {bot_name}")
     prof = profiles[bot_name]
     models_cfg = load_models(kit_root)
     agent = str(prof.get("agent") or "claude")
-    tier = str(prof.get("model") or "balanced")
-    resolved_model = resolve_model(models_cfg, tier, agent) or tier
+    tier = model_tier.strip() if model_tier and model_tier.strip() else str(prof.get("model") or "balanced")
+    resolved_model = resolve_model(models_cfg, tier, agent)
+    if resolved_model is None:
+        raise ValueError(f"Model tier '{tier}' is not mapped for agent '{agent}' in models.yaml")
 
     tools = prof.get("tools") or {}
     allow_list = [str(t) for t in (tools.get("allow") or [])]
     deny_list = [str(t) for t in (tools.get("deny") or [])]
     mcp_list = [str(m) for m in (prof.get("mcp") or [])]
     mcp_cfg_map = models_cfg.get("mcp_servers") or {}
+    is_fresh_context = bool(prof.get("fresh_context"))
+
+    launch_suffix = _sanitize_key(job_id) if job_id and job_id.strip() else uuid.uuid4().hex[:8]
+    launch_key = f"{_sanitize_key(bot_name)}-{launch_suffix}"
 
     gen_dir = workspace / ".atlas" / "gen"
     gen_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. MCP config (strict empty by default)
     mcp_payload = {"mcpServers": {m: mcp_cfg_map[m] for m in mcp_list if m in mcp_cfg_map}}
-    mcp_file = gen_dir / f"{bot_name}.mcp.json"
-    mcp_file.write_text(json.dumps(mcp_payload, indent=2) + "\n", encoding="utf-8")
+    mcp_file = gen_dir / f"{launch_key}.mcp.json"
+    atomic_write_text(mcp_file, json.dumps(mcp_payload, indent=2) + "\n")
 
     # 2. Settings (permissions allow/deny)
     settings_payload = {
@@ -390,13 +433,28 @@ def build_scoped_launch(
             "deny": deny_list,
         }
     }
-    settings_file = gen_dir / f"{bot_name}.settings.json"
-    settings_file.write_text(json.dumps(settings_payload, indent=2) + "\n", encoding="utf-8")
+    settings_file = gen_dir / f"{launch_key}.settings.json"
+    atomic_write_text(settings_file, json.dumps(settings_payload, indent=2) + "\n")
 
-    # 3. Prompt file (contract + injected file headers)
+    # 3. Prompt file (contract + optional curated shared brief + injected file headers)
     prompt_parts = [str(prof.get("prompt") or "").strip()]
     injected_bytes = 0
     injected_files: List[str] = []
+    brief_injected = False
+    fresh_context_enforced = False
+
+    if brief and brief.is_file():
+        if is_fresh_context:
+            fresh_context_enforced = True
+        else:
+            bdata = brief.read_bytes()
+            injected_bytes += len(bdata)
+            injected_files.append(str(brief))
+            brief_injected = True
+            prompt_parts.append(f"\n--- SHARED BRIEF: {brief.name} ---\n{bdata.decode('utf-8', errors='replace')}")
+    elif is_fresh_context:
+        fresh_context_enforced = True
+
     for candidate in ([work_order] if work_order else []) + (inputs or []):
         if candidate and candidate.is_file():
             data = candidate.read_bytes()
@@ -404,13 +462,14 @@ def build_scoped_launch(
             injected_files.append(str(candidate))
             prompt_parts.append(f"\n--- INPUT: {candidate.name} ---\n{data.decode('utf-8', errors='replace')}")
     prompt_text = "\n\n".join(p for p in prompt_parts if p) + "\n"
-    prompt_file = gen_dir / f"{bot_name}.prompt.md"
-    prompt_file.write_text(prompt_text, encoding="utf-8")
+    prompt_file = gen_dir / f"{launch_key}.prompt.md"
+    atomic_write_text(prompt_file, prompt_text)
 
     # 4. Context budget
     prompt_bytes = len(prompt_text.encode("utf-8"))
     context_budget = {
         "bot": bot_name,
+        "launch_key": launch_key,
         "agent": agent,
         "model_tier": tier,
         "model_resolved": resolved_model,
@@ -420,6 +479,8 @@ def build_scoped_launch(
         "mcp_count": len(mcp_list),
         "injected_file_bytes": injected_bytes,
         "injected_files": injected_files,
+        "brief_injected": brief_injected,
+        "fresh_context_enforced": fresh_context_enforced,
     }
 
     # 5. Scoped agent CLI command
@@ -503,8 +564,11 @@ def build_scoped_launch(
 
     return {
         "bot": bot_name,
+        "launch_key": launch_key,
+        "writes_scope": str(prof.get("writes_scope") or ""),
         "agent": agent,
         "model": resolved_model,
+        "model_tier": tier,
         "scoped_cli": scoped_cmd,
         "unenforced": unenforced,
         "generated_files": {

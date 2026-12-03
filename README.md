@@ -22,10 +22,11 @@ atlas bots lint
 # Small route: runs in current session (0 new Orca sessions, 0 files created)
 atlas "Fix the typo in README.md" --workspace /path/to/repo
 
-# Focused / Big route: plan with Fishbone, lint, dispatch scoped bots, verify
+# Focused / Big route: plan with Fishbone, lint, dispatch scoped bots (including parallel same-bot instances), verify
 atlas init my-feature --goal "Build feature X" --route Big --ac "AC-01 check" --workspace /path/to/repo
 atlas fishbone lint /path/to/repo/projects/2026-12-02-my-feature
-atlas dispatch forge --workspace /path/to/repo --job FB-01 --dry-run
+atlas dispatch scout --workspace /path/to/repo --job FB-01 --brief /path/to/repo/projects/2026-12-02-my-feature/BRIEF.md --dry-run
+atlas dispatch forge --workspace /path/to/repo --job FB-02 --brief /path/to/repo/projects/2026-12-02-my-feature/BRIEF.md --tier deep --dry-run
 atlas verify-approval /path/to/repo/projects/2026-12-02-my-feature
 atlas metrics --workspace /path/to/repo
 ```

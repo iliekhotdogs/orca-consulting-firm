@@ -11,7 +11,7 @@ context:
   - "{job.work_order}"
   - "{job.inputs}"
 prompt: |
-  Implement the work order. Write only files listed in `writes`.
-  Run the job check command and record Check/Observed/Result in evidence.
+  Implement the work order in your assigned Git worktree. Write only files listed in `writes`.
+  Do not spawn write-capable workers. Run the job check command and record Check/Observed/Result in evidence.
   Write the handoff file. Stop.
 writes_scope: job
