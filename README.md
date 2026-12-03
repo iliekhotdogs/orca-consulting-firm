@@ -2,6 +2,59 @@
 
 A **runnable Orca workflow** where **Atlas** takes requests from intake through verified completion, resumes interrupted work in a fresh session, and routes each request as **Small** or **Big**. Built on Orca’s native `agent launch` and `orchestration` runtime (verified on **Orca `1.4.284`**).
 
+## End-to-End AI Workflow (Start to Finish)
+
+```mermaid
+flowchart TD
+    subgraph ENTRY["1. Entry & State Recovery"]
+        U["User Request\natlas goal"]
+        IQ["Durable Intake Queue\natlas intake submit (dedup by source_id)"]
+        RS["Fresh-Session Resume\natlas reconcile (idempotent Orca + handoff sync)"]
+    end
+
+    U --> A["2. Atlas Managing Partner\nReads BRIEF.md + prior decisions"]
+    IQ --> A
+    RS --> A
+
+    A --> R{"Route Current Request\n(agent count never changes route)"}
+
+    subgraph SMALL["3A. Small Route (bounded, reversible)"]
+        S1["Atlas Direct or 1 Specialist\nNo grilling, new PRD, or Helm"]
+        S2["Run Focused Check\nUpdate BRIEF.md"]
+        S3{"Edited Gauge-approved\nFINAL_DELIVERABLE/?"}
+        S1 --> S2 --> S3
+    end
+
+    subgraph BIG["3B. Big Route (decisions, dependencies, high-stakes)"]
+        B1["Document-Aware Discovery (Atlas)\n1 consequential question + trade-off\nSave 5-part Execution Summary + AC-01..N"]
+        B2["Fishbone Plan (FISHBONE.json)\natlas fishbone show / ready\nVerifiable jobs, owners, deps, AC IDs"]
+        B3["Helm Parallel Orca Dispatch\nIndependent ready jobs run concurrently\nExclusive file ownership + named integrator"]
+        B4{"Slice Verification Gate\natlas verify-handoff\n+ atlas fishbone close"}
+        B5["Integration & Replayable Recipe\nAssemble FINAL_DELIVERABLE/\natlas fishbone finish"]
+        B6["Independent QA (Gauge) + Optional Red-Team (Vex)\nSpec & Quality audited separately\nComplete SHA-256 manifest (Vex stays in qa/)"]
+        B7{"Gauge Verdict\n(cap: 3 focused / 4 coord)"}
+        B8["Escalate Circuit-Breaker\nReport unresolved blocker to User"]
+        B9{"Enforceable Delivery Gate\natlas verify-approval + atlas check-ci\n(manifest, numeric rounds, board complete, CI)"}
+
+        B1 --> B2 --> B3 --> B4
+        B4 -- "INCOMPLETE / missing output" --> B3
+        B4 -- "VERIFIED" --> B5 --> B6 --> B7
+        B7 -- "CHANGES_REQUIRED (F-01 -> owner)" --> B3
+        B7 -- "Cap exhausted / 2x same blocker" --> B8
+        B7 -- "APPROVED" --> B9
+        B9 -- "INVALIDATED / CI fail or stale" --> B6
+    end
+
+    R -- "Small" --> S1
+    S1 -. "Scope affects shared contract" .-> B1
+    R -- "Big" --> B1
+
+    S3 -- "Yes (targeted recheck, no Helm)" --> B6
+    S3 -- "No" --> DEL["4. Verified Delivery & Closure\nLink artifacts + passing evidence\natlas intake close (verified only)"]
+    B9 -- "VALID + CI_PASSED" --> DEL
+    DEL --> AUTH["User Authorization Gate\nMerge, push, or deploy only with explicit approval"]
+```
+
 ## Quick Setup (Reproducible on Any Supported Orca Host)
 
 ### Prerequisites
@@ -74,9 +127,6 @@ flowchart LR
     Ranking --> Package
     Package --> Proof["Replay outcome check → Gauge review"]
 ```
-
-### Optional Hydrogen Subagents
-If Hydrogen subagents (or lightweight lower-cost subagent models) are available in your environment, Atlas/Helm may delegate bounded mechanical tasks (inventorying files, collecting command output, checking links) to them. Atlas, Helm, and Gauge retain all decision-making responsibilities; Hydrogen is optional at runtime.
 
 ---
 
