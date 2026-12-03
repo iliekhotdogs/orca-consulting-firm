@@ -1,116 +1,61 @@
-# Consulting Firm Operating Manual (Orca v3)
+# Consulting Firm Operating Manual (Orca v3 — Runnable Architecture)
 
-This manual defines the **composable v3 operating model** for the Orca Consulting Firm (see [`PRD.md`](PRD.md) for the full product specification). **Atlas** is the single entry point for every project, scaling execution, coordination, approval, and review proportionally to the current request—so one project can move smoothly between a quick fix, a focused specialist task, and a multi-workstream build without losing context.
+This manual connects Orca Consulting Firm v3’s five composable workflows (`Start`, `Resume`, `Execute`, `Coordinate`, `Review`) directly to **Orca `1.4.284`**’s native `agent launch` and `orchestration` interfaces (see [`PRD.md`](PRD.md) for full requirements).
 
 ---
 
-## 1. Five Composable Workflows
+## 1. Verified Orca `1.4.284` Interfaces Used
 
-Instead of rigid engagement tiers, every request on a project uses whichever combination of these five capabilities fits the current step:
+V3 uses Orca’s own runtime—no external orchestration server or custom dashboard:
 
-| Capability | Owner | When It Runs | Artifacts Used |
+| Capability | Native Orca `1.4.284` Command |
+| :--- | :--- |
+| **Interactive Launch (Atlas)** | `orca agent launch --environment local --agent <id> --worktree path:<dir> --prompt <text> --json` |
+| **Supervised Worker Dispatch** | `orca orchestration worker-start --environment local --spec-file <path> --worktree path:<dir> --agent <id> --task-title "<title>" --json` |
+| **Coordinated DAG (Helm)** | `orca orchestration run-create --environment local --objective "<goal>" --json` + `task-create --run <id> --spec-file <path> --deps '[...]' --json` + `task-list --run <id> --ready --json` |
+| **Parallel Dispatch** | Launch independent `worker-start --task <id> --run <run_id>` calls concurrently, then wait for Orca wakes |
+| **Inter-Agent Messaging** | `orca orchestration send --to dispatch:<id> --subject "<topic>" --body-file <path>` and `reply --id <msg_id>` |
+| **Reconciliation & Recovery** | `orca orchestration worker-list --environment local --run <id> --json`, `worker-show --dispatch <id> --json`, `worker-read --dispatch <id>`, `worker-stop --dispatch <id>`, `worker-start --task <id> --retry-of <dispatch_id>` |
+| **Artifact Version Binding** | `bin/atlas digest <paths>` (`sha256` digests) + `bin/atlas verify-approval <project-dir>` |
+
+---
+
+## 2. Five Composable Workflows
+
+| Workflow | Owner | Trigger | Concrete Orca Behavior |
 | :--- | :--- | :--- | :--- |
-| **1. Start** | **Atlas** | New goal arrives | Creates lightweight `BRIEF.md` (for any work needing continuity) and takes the first useful step immediately |
-| **2. Resume** | **Atlas** | Returning to an existing project in a new session | Reads `BRIEF.md` (goal, constraints, decisions, status, next action) and continues without repeating intake |
-| **3. Execute** | **Atlas** or **Specialists** | Doing the actual work | Atlas executes bounded work directly at any point; brings in specialists/Grunts when expertise, independent judgment, or parallel execution adds value |
-| **4. Coordinate** | **Helm** | Workstreams have dependencies, shared outputs, or integration needs | `WORKSTREAMS.md`, `handoffs/HANDOFF-*.md`, and optional `STATUS.md`; syncs outcomes back to `BRIEF.md` |
-| **5. Review** | **Self-check** or **Gauge** (+ optional **Vex**) | Verifying outputs before delivery | Self-check for routine/bounded work; **Gauge** for independent review (`qa/REVIEW-round-<N>.md`) with version-bound approval and targeted recheck after post-approval edits |
+| **Start** | **Atlas** | New goal | Captures goal, constraints, DoD; runs `atlas init` (creates `projects/<YYYY-MM-DD>-<slug>/BRIEF.md`) when continuity is needed; takes first useful step immediately |
+| **Resume** | **Atlas** | Returning in a fresh session | Reads `BRIEF.md` (and legacy v2 `STATUS.md` if present); if an Orca `run_id` is recorded, reconciles via `atlas status --reconcile` (`worker-list` / `task-list`); continues from next action without repeating intake. Asks a focused question if multiple projects match |
+| **Execute** | **Atlas** or **Specialist** | Bounded work or focused specialist task | Atlas executes bounded work directly at any point (including quick fixes on larger projects). For focused specialist work, Atlas writes a task spec file and runs `orca orchestration worker-start`, recording `run_id`, `task_id`, and `dispatch_id` in `BRIEF.md` |
+| **Coordinate** | **Helm** | Dependent workstreams, shared outputs, or integration | Helm creates an Orca Run (`run-create`) + Task DAG (`task-create --deps`), assigns **shared-file ownership** and a **named integrator** before dispatch (`FR-3`), dispatches independent workstreams concurrently, integrates once inputs settle, and syncs outcomes back to `BRIEF.md` |
+| **Review** | **Self-check** or **Gauge** (+ optional **Vex**) | Verification before delivery | Runs available tests/builds/checks. When independent judgment matters, dispatches **Gauge** with `atlas digest` fingerprints. Gauge binds `APPROVED` to exact `sha256` digests (`FR-4`). Any post-approval edit fails `atlas verify-approval` and triggers a targeted Gauge recheck before delivery |
 
 ---
 
-## 2. How a Project Evolves Over Its Lifetime
+## 3. Functional Guarantees (`FR-2` through `FR-6`)
 
-```mermaid
-flowchart TD
-    U["User Request"] --> A["Atlas (Single Entry Point)"]
-    A --> Q{"Existing Project?"}
-    Q -- "No (Start)" --> S["Create BRIEF.md (if continuity needed)"]
-    Q -- "Yes (Resume)" --> R["Read BRIEF.md (state, decisions, next action)"]
-    S --> M{"Scale Workflow to Current Request"}
-    R --> M
+### Durable Project State & Legacy v2 Compatibility (`FR-2`)
+- Every continuing project has a stable ID (`<YYYY-MM-DD>-<slug>`) and workspace path in `BRIEF.md`.
+- `BRIEF.md` holds: **Goal**, **Constraints & Must-Preserve Facts**, **Acceptance Criteria**, **Decisions Log**, **Task State & Orca Tracking** (task ID, Orca run/task/dispatch ID, owner, inputs, expected output, shared files/integrator, status, evidence/blocker), **Artifact Locations & Verification Evidence**, and **Current Status & Next Action**.
+- **Legacy v2 folders:** `atlas projects` and Atlas’s Resume flow read existing v2 `BRIEF.md`, `STATUS.md`, and `artifacts/` directly without requiring migration, surfacing missing fields only when they block progress.
 
-    M -- "Bounded direct work" --> D["Atlas Executes Directly + Self-Check"]
-    M -- "Focused specialist task" --> SP["Atlas dispatches Specialist(s)"]
-    M -- "Dependent / integrated workstreams" --> H["Helm Coordinates (WORKSTREAMS.md + HANDOFFs)"]
+### Delegation, Shared-File Ownership & Integration (`FR-3`)
+- Every delegated task spec names: `Task ID`, `Owner`, `Inputs`, `Expected Output`, and `Completion Criteria`.
+- Before parallel dispatch, the coordinator records **explicit ownership of shared files** (no two concurrent workers edit the same file in the same worktree) and **names the integrator** (typically Helm or an assigned lead) who merges outputs after dependencies settle.
+- Every handoff (`handoffs/HANDOFF-<id>-<bot>.md`) points to an inspectable file/test result or explicitly states a `BLOCKER`.
 
-    D --> UP["Update BRIEF.md & Deliver"]
-    SP --> RV{"Independent QA Warranted?"}
-    H --> RV
+### Verification, Version-Bound Approval & Targeted Recheck (`FR-4`)
+- Every verification step records the exact checks run and their results.
+- Gauge’s `qa/REVIEW-round-<N>.md` records `sha256` digests (from `atlas digest`) for every reviewed artifact.
+- Running `atlas verify-approval <project-dir>` mechanically verifies whether on-disk deliverables still match Gauge’s latest `APPROVED` review. Any post-approval modification returns exit code `2` (`INVALIDATED`) and triggers a **targeted Gauge recheck** of the modified files and affected criteria before delivery.
+- Review round limits remain enforced: **max 3 rounds** (focused QA) or **max 4 rounds** (coordinated QA), or **2 consecutive rounds** on the same blocker → `STATUS: ESCALATE_CIRCUIT_BREAKER` to Atlas.
 
-    RV -- "No (Routine)" --> UP
-    RV -- "Yes" --> G["Gauge Audits Deliverable Version (vX.Y)"]
-    G -- "CHANGES_REQUIRED (< Cap)" --> FIX["Coordinator routes fixes to Owners"]
-    FIX --> G
-    G -- "Circuit-Breaker Hit" --> ESC["Escalate to Atlas / User"]
-    G -- "APPROVED (vX.Y)" --> VX{"Vex Red-Team Staffed?"}
-    VX -- "No" --> UP
-    VX -- "Yes" --> VT["Vex Challenge Pass"]
-    VT -- "PASS_WITH_NOTES (No substantive edits)" --> UP
-    VT -- "Substantive Edit Made (vX.Y+1)" --> TR["Gauge Targeted Recheck on Affected Criteria"]
-    TR -- "APPROVED (vX.Y+1)" --> UP
-```
+### Failure Recovery & Orca Reconciliation (`FR-5`)
+- Before relaunching interrupted work, the coordinator runs `atlas status --reconcile` (which calls `orca orchestration worker-list --environment local --run <id> --json` and `task-list`) and inspects uncertain attempts with `orca orchestration worker-show --dispatch <id>`.
+- Completed outputs from finished workstreams are **preserved and reused**—never re-run unnecessarily.
+- Failed/interrupted attempts are recorded in `BRIEF.md` Section 5 (including failed `dispatch_id` and reason), and only the unfinished task is retried (`orca orchestration worker-start --task <task_id> --retry-of <dispatch_id> ...`) or reassigned once its predecessor is confirmed settled.
 
----
-
-## 3. Core Operating Rules
-
-### A. One Durable Source of Project State (`BRIEF.md`)
-- Every project that needs continuity has **one canonical state file**: `projects/<YYYY-MM-DD>-<slug>/BRIEF.md`.
-- `BRIEF.md` stores: **Goal & Context**, **Constraints & Must-Preserve Facts/Numbers**, **Definition of Done**, **Decisions Log**, **Current Status & Next Action** (active owner, current mode, open tasks, latest QA-approved version), and (when applicable) **Active Staffing & Deliverable Paths**.
-- Any session can resume cleanly by reading `BRIEF.md` first—never repeating intake.
-- When Helm is active, Helm may maintain `STATUS.md` for live multi-workstream tracking, and always syncs milestones, decisions, and next actions back to `BRIEF.md`.
-
-### B. Consequence-Based Approval Gates (Never Agent-Count-Based)
-- **Proceed autonomously** on routine, reversible work—whether 1 agent or 6 agents are involved.
-- **Pause for user input only when:**
-  1. A **consequential decision** is needed (e.g., major scope/direction pivot, ambiguous strategic trade-off, or significant time/cost commitment), OR
-  2. An **external or destructive action** requires authorization (deploying, pushing to external repos, sending external communications, modifying production systems, or deleting user data).
-- **Agent count alone never triggers an approval pause.**
-
-### C. Proportional Handoffs & Coordination
-- **Atlas** may perform bounded direct work at any stage of a project (initial framing, small synthesis, or a later quick fix) without restarting coordination.
-- Bring in **specialists** when domain depth, independent judgment, or parallel execution adds value—avoiding letting Atlas become a bottleneck on deep specialist work.
-- Bring in **Helm** when workstreams have **dependencies, shared outputs, or integration requirements**.
-- Use `WORKSTREAMS.md` and `handoffs/HANDOFF-*.md` whenever they help agents or humans pick up, coordinate, or verify work—and **always** when quantitative figures, dollar amounts, or multi-agent dependencies must be preserved (`CL-001`).
-
-### D. Version-Bound Review & Post-Approval Targeted Recheck
-- **Routine / bounded work:** Self-check against `BRIEF.md` and constraints.
-- **Independent review (`Gauge`):** Used whenever stakes, complexity, or multi-workstream integration warrant independent verification.
-- **Version-Bound Approval:** Gauge's `STATUS: APPROVED` applies **only to the exact deliverable version reviewed** (recorded by version label, file list, and timestamp/commit in `qa/REVIEW-round-<N>.md` and `BRIEF.md`).
-- **Targeted Recheck Rule:** If **Vex** or any other agent makes a **substantive edit** after Gauge approval (altering numbers, logic, claims, code behavior, or structure), the coordinator MUST run a **targeted Gauge recheck** on the modified files and affected acceptance criteria before delivery.
-- **Review Limits & Escalation (Circuit-Breaker):**
-  - Max **3 rounds** for focused/single-workstream QA; max **4 rounds** for coordinated multi-workstream QA.
-  - Or **2 consecutive rounds** with the same unresolved blocker.
-  - When tripped, Gauge sets `STATUS: ESCALATE_CIRCUIT_BREAKER` and the coordinator escalates a compact decision packet to Atlas / the user.
-
----
-
-## 4. Standard Project Workspace Layout
-
-Folders and files are created **only as needed**—a solo start only needs `BRIEF.md` and its first artifact:
-
-```text
-projects/<YYYY-MM-DD>-<project-slug>/
-├── BRIEF.md                 # Single durable source of project state (required for continuity)
-├── artifacts/               # Working files, prototypes, research, models, drafts
-├── WORKSTREAMS.md           # Added when Helm coordinates dependent workstreams
-├── STATUS.md                # Optional live coordination digest while Helm is active
-├── handoffs/                # Added when multi-agent / quantitative handoffs need preservation
-│   └── HANDOFF-01-<bot>.md
-├── qa/                      # Added when Gauge or Vex reviews deliverables
-│   ├── REVIEW-round-1.md    # Version-bound QA report (full or targeted recheck)
-│   └── REDTEAM-vex.md       # Optional Vex challenge report
-└── FINAL_DELIVERABLE/       # Client-ready outputs handed to the user
-```
-
----
-
-## 5. Evolution From v2 to v3
-
-| Area | v2 (Fixed Tiers) | v3 (Composable Workflows) |
-| :--- | :--- | :--- |
-| **Workflow Selection** | Fixed `Tier 0 / Tier 1 / Tier 2` with overlap at 3 bots | Five composable capabilities (`Start`, `Resume`, `Execute`, `Coordinate`, `Review`) scaled to the current request |
-| **Atlas Execution** | Forbidden from doing any IC work on Tier 1/2 projects | Can do bounded work directly at any point; delegates when expertise, independence, or parallelism adds value |
-| **Project State** | Split across `BRIEF.md` and `STATUS.md` | Single durable source of truth in `BRIEF.md` for seamless cross-session resume |
-| **Approval Gates** | Coupled to Tier 2 / agent count | Strictly consequence-based (consequential decisions or external/destructive actions only) |
-| **Post-Approval Edits** | Informal re-verify note | Explicit **version-bound** Gauge approval; any post-approval substantive edit triggers a **targeted recheck** |
+### Consequence-Based Autonomy & Visibility (`FR-6`)
+- Proceed autonomously on routine, reversible work regardless of agent count.
+- Pause only for consequential decisions or external/destructive actions.
+- Give the user concise status updates at milestones, blockers, or decision points, and at delivery link usable outputs, summarize verified checks, and name any remaining blockers.

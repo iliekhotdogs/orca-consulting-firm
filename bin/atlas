@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Orca Consulting Firm v3 — Runnable Atlas Entry Point & State Helper.
+
+Thin, zero-dependency CLI wrapper over Orca's native `orca agent launch` and
+`orca orchestration` interfaces (verified on Orca 1.4.284).
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+KIT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def resolve_orca_bin() -> str:
+    env_bin = os.environ.get("ORCA_CLI_COMMAND")
+    if env_bin:
+        return env_bin
+    if os.environ.get("ORCA_DEV_REPO_ROOT"):
+        return "orca-dev"
+    if sys.platform.startswith("linux") and not os.environ.get("ORCA_TERMINAL_HANDLE"):
+        return "orca-ide"
+    return "orca"
+
+
+def run_cmd(cmd: list, capture: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.PIPE if capture else None,
+        text=True,
+    )
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def collect_digests(targets: list, base_dir: Path) -> dict:
+    digests = {}
+    for t in targets:
+        p = Path(t)
+        if not p.is_absolute():
+            p = (base_dir / p).resolve()
+        if p.is_dir():
+            for child in sorted(p.rglob("*")):
+                if child.is_file() and ".git" not in child.parts:
+                    rel = str(child.relative_to(base_dir)) if str(child).startswith(str(base_dir)) else str(child)
+                    digests[rel] = sha256_file(child)
+        elif p.is_file():
+            rel = str(p.relative_to(base_dir)) if str(p).startswith(str(base_dir)) else str(p)
+            digests[rel] = sha256_file(p)
+    return digests
+
+
+def slugify(text: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", text.lower()).strip("-")
+    return s[:48] or "project"
+
+
+def find_projects(workspace: Path) -> list:
+    projects_dir = workspace / "projects"
+    if not projects_dir.is_dir():
+        return []
+    found = []
+    for child in sorted(projects_dir.iterdir()):
+        if not child.is_dir():
+            continue
+        brief = child / "BRIEF.md"
+        status = child / "STATUS.md"
+        if brief.exists() or status.exists():
+            info = parse_project_summary(child)
+            found.append(info)
+    return found
+
+
+def parse_project_summary(project_dir: Path) -> dict:
+    brief = project_dir / "BRIEF.md"
+    status = project_dir / "STATUS.md"
+    text = brief.read_text(encoding="utf-8", errors="replace") if brief.exists() else ""
+    status_text = status.read_text(encoding="utf-8", errors="replace") if status.exists() else ""
+
+    def extract_field(src: str, label: str) -> str:
+        m = re.search(rf"-\s*\*\*{re.escape(label)}:\*\*\s*(.+)", src)
+        return m.group(1).strip().strip("`") if m else ""
+
+    project_id = extract_field(text, "Project ID") or project_dir.name
+    name = extract_field(text, "Project") or project_dir.name
+    mode = extract_field(text, "Current Workflow Mode") or ("Legacy v2" if "Tier" in text else "Unknown")
+    run_id = extract_field(text, "Orca Run ID")
+    next_action = extract_field(text, "Next Useful Action")
+    if not next_action and status_text:
+        m = re.search(r"## Active Workstreams[\s\S]*?\|\s*([^|]+)\s*\|\s*$", status_text, re.MULTILINE)
+        next_action = "(legacy v2 STATUS.md present — read STATUS.md and BRIEF.md)"
+    qa_status = extract_field(text, "Latest QA Approval") or "None"
+    return {
+        "id": project_id,
+        "name": name,
+        "path": str(project_dir),
+        "mode": mode,
+        "run_id": run_id,
+        "qa_status": qa_status,
+        "next_action": next_action or "(inspect BRIEF.md)",
+        "is_legacy_v2": bool("Tier" in text and "Project ID" not in text),
+    }
+
+
+def cmd_doctor(_args) -> int:
+    orca = resolve_orca_bin()
+    orca_path = shutil.which(orca)
+    print(f"Kit root:   {KIT_ROOT}")
+    print(f"Orca CLI:   {orca_path or 'NOT FOUND'}")
+    if not orca_path:
+        print("ERROR: Orca CLI not found on PATH.", file=sys.stderr)
+        return 1
+    ver = run_cmd([orca, "--version"])
+    print(f"Orca ver:   {ver.stdout.strip() if ver.returncode == 0 else 'unknown'}")
+    st = run_cmd([orca, "status", "--json"])
+    if st.returncode != 0:
+        print("Orca status: UNREACHABLE")
+        print(st.stdout.strip() or st.stderr.strip(), file=sys.stderr)
+        return 1
+    try:
+        data = json.loads(st.stdout)
+        rt = data.get("result", {}).get("runtime", {})
+        print(f"Runtime:    state={rt.get('state')} reachable={rt.get('reachable')} version={rt.get('appVersion')}")
+    except json.JSONDecodeError:
+        print(st.stdout.strip())
+    return 0
+
+
+def cmd_init(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    date_prefix = datetime.date.today().isoformat()
+    slug = slugify(args.slug)
+    project_id = f"{date_prefix}-{slug}" if not re.match(r"^\d{4}-\d{2}-\d{2}-", slug) else slug
+    project_dir = workspace / "projects" / project_id
+    project_dir.mkdir(parents=True, exist_ok=True)
+    (project_dir / "artifacts").mkdir(exist_ok=True)
+
+    brief_path = project_dir / "BRIEF.md"
+    if brief_path.exists() and not args.force:
+        print(f"Project record already exists: {brief_path}")
+        return 0
+
+    constraints = args.constraints or "Local-first; no external/destructive actions without explicit user approval"
+    ac_lines = []
+    if args.ac:
+        for idx, item in enumerate(args.ac, 1):
+            ac_lines.append(f"- [ ] `AC-{idx}:` {item}")
+    else:
+        ac_lines.append("- [ ] `AC-1:` Deliver verified output meeting the stated goal")
+
+    content = f"""# Project Record (`BRIEF.md`)
+
+*(Canonical durable source of project state. Read this first to resume any session; update at every meaningful transition.)*
+
+- **Project ID:** `{project_id}`
+- **Project:** {args.name or args.slug}
+- **Workspace Path:** `{project_dir}`
+- **Owner / Entry Point:** Atlas
+- **Active Coordinator:** `Atlas`
+- **Current Workflow Mode:** `Direct (Atlas)`
+- **Orca Run ID:** `None`
+- **Latest QA Approval:** `None`
+- **External / Destructive Actions Permitted:** `None without explicit user approval`
+
+---
+
+## 1. Goal & Context
+{args.goal}
+
+## 2. Constraints & Must-Preserve Facts / Numbers
+- {constraints}
+
+## 3. Definition of Done (Acceptance Criteria)
+{chr(10).join(ac_lines)}
+
+## 4. Decisions Log
+| Date | Decision | Rationale / Owner |
+| :--- | :--- | :--- |
+| {date_prefix} | Initialized project record `{project_id}` | Atlas |
+
+## 5. Task State & Orca Tracking
+| Task ID | Orca Task / Dispatch ID | Owner | Inputs | Expected Output | Shared Files / Integrator | Status | Evidence / Blocker |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-1` | `direct` | `Atlas` | `BRIEF.md` | First useful artifact | None / `Atlas` | `IN_PROGRESS` | Pending first step |
+
+## 6. Artifact Locations & Verification Evidence
+- `BRIEF.md` — Canonical project record
+
+## 7. Current Status & Next Action
+- **Current Status:** Project initialized; ready for first useful step.
+- **Blockers:** None
+- **Next Useful Action:** `Atlas` to produce the first useful artifact or dispatch a specialist per the user's request.
+"""
+    brief_path.write_text(content, encoding="utf-8")
+    if args.json:
+        print(json.dumps({"project_id": project_id, "project_dir": str(project_dir), "brief": str(brief_path)}))
+    else:
+        print(f"Created project {project_id} at {project_dir}")
+    return 0
+
+
+def cmd_projects(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    projects = find_projects(workspace)
+    if args.json:
+        print(json.dumps({"workspace": str(workspace), "projects": projects}, indent=2))
+        return 0
+    if not projects:
+        print(f"No projects found in {workspace / 'projects'}")
+        return 0
+    for p in projects:
+        legacy = " [legacy v2]" if p["is_legacy_v2"] else ""
+        print(f"- {p['id']}{legacy} | mode={p['mode']} | qa={p['qa_status']}")
+        print(f"  path: {p['path']}")
+        print(f"  next: {p['next_action']}")
+    return 0
+
+
+def cmd_status(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    projects = find_projects(workspace)
+    target = None
+    if args.project:
+        for p in projects:
+            if args.project in (p["id"], p["name"]) or args.project in p["id"]:
+                target = p
+                break
+    elif len(projects) == 1:
+        target = projects[0]
+    else:
+        return cmd_projects(args)
+
+    if not target:
+        print(f"Project '{args.project}' not found in {workspace / 'projects'}", file=sys.stderr)
+        return 1
+
+    result = dict(target)
+    if args.reconcile and target["run_id"] and target["run_id"] != "None":
+        orca = resolve_orca_bin()
+        wl = run_cmd([orca, "orchestration", "worker-list", "--environment", "local", "--run", target["run_id"], "--json"])
+        tl = run_cmd([orca, "orchestration", "task-list", "--environment", "local", "--run", target["run_id"], "--json"])
+        result["orca_reconcile"] = {
+            "workers": json.loads(wl.stdout) if wl.returncode == 0 else wl.stderr.strip(),
+            "tasks": json.loads(tl.stdout) if tl.returncode == 0 else tl.stderr.strip(),
+        }
+
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"Project:     {result['id']} ({result['name']})")
+        print(f"Path:        {result['path']}")
+        print(f"Mode:        {result['mode']}")
+        print(f"Orca Run:    {result['run_id'] or 'None'}")
+        print(f"QA Approval: {result['qa_status']}")
+        print(f"Next Action: {result['next_action']}")
+        if "orca_reconcile" in result:
+            print("Orca Reconcile:")
+            print(json.dumps(result["orca_reconcile"], indent=2))
+    return 0
+
+
+def cmd_digest(args) -> int:
+    base_dir = Path(args.base_dir).resolve()
+    digests = collect_digests(args.paths, base_dir)
+    if args.json:
+        print(json.dumps(digests, indent=2))
+    else:
+        for rel, h in digests.items():
+            print(f"{h}  {rel}")
+    return 0
+
+
+def cmd_verify_approval(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    qa_dir = project_dir / "qa"
+    if not qa_dir.is_dir():
+        print("NO_QA_DIR: No qa/ directory found.")
+        return 2
+    reviews = sorted(qa_dir.glob("REVIEW-round-*.md"))
+    approved_review = None
+    for rev in reversed(reviews):
+        txt = rev.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"\*\*Verdict:\*\*.*APPROVED", txt):
+            approved_review = (rev, txt)
+            break
+    if not approved_review:
+        print("NO_APPROVED_REVIEW: No Gauge APPROVED review found.")
+        return 2
+
+    rev_path, txt = approved_review
+    recorded = {}
+    for m in re.finditer(r"`([0-9a-f]{64})`\s*\|\s*`?([^|\n`]+)`?", txt):
+        recorded[m.group(2).strip()] = m.group(1).strip()
+    if not recorded:
+        for m in re.finditer(r"^([0-9a-f]{64})\s+(.+)$", txt, re.MULTILINE):
+            recorded[m.group(2).strip()] = m.group(1).strip()
+
+    if not recorded:
+        print(f"NO_DIGESTS_RECORDED: {rev_path.name} has no sha256 artifact digests.")
+        return 2
+
+    mismatches = []
+    for rel, expected_hash in recorded.items():
+        fp = project_dir / rel
+        if not fp.exists():
+            mismatches.append({"file": rel, "reason": "MISSING"})
+        else:
+            actual_hash = sha256_file(fp)
+            if actual_hash != expected_hash:
+                mismatches.append({"file": rel, "reason": "MODIFIED", "expected": expected_hash[:12], "actual": actual_hash[:12]})
+
+    output = {
+        "review": str(rev_path),
+        "valid": len(mismatches) == 0,
+        "checked_files": len(recorded),
+        "mismatches": mismatches,
+    }
+    if args.json:
+        print(json.dumps(output, indent=2))
+    else:
+        if output["valid"]:
+            print(f"VALID: All {len(recorded)} approved artifact(s) match {rev_path.name}.")
+        else:
+            print(f"INVALIDATED: {len(mismatches)} artifact(s) changed since {rev_path.name}. Targeted Gauge recheck required:")
+            for mm in mismatches:
+                print(f"  - {mm['file']}: {mm['reason']}")
+    return 0 if output["valid"] else 2
+
+
+def build_atlas_prompt(request: str, workspace: Path, project_id: str, workflow: str) -> str:
+    atlas_prompt_file = KIT_ROOT / "agents" / "01-atlas-partner.md"
+    atlas_prompt = atlas_prompt_file.read_text(encoding="utf-8") if atlas_prompt_file.exists() else ""
+    projects = find_projects(workspace)
+
+    project_context_lines = [
+        f"Kit root: `{KIT_ROOT}`",
+        f"Atlas helper CLI: `{KIT_ROOT / 'bin' / 'atlas'}`",
+        f"Target workspace: `{workspace}`",
+        f"Requested workflow hint: `{workflow}`",
+    ]
+    if project_id:
+        project_context_lines.append(f"Explicit project selected: `{project_id}` (`{workspace / 'projects' / project_id / 'BRIEF.md'}`)")
+    elif projects:
+        project_context_lines.append("Existing projects detected in workspace:")
+        for p in projects:
+            project_context_lines.append(f"  - `{p['id']}` ({p['name']}): mode={p['mode']}, next={p['next_action']}")
+    else:
+        project_context_lines.append("No existing projects found in `<workspace>/projects/` (fresh workspace).")
+
+    return f"""{atlas_prompt}
+
+---
+
+## Live Session Context
+{chr(10).join(project_context_lines)}
+
+## User Request
+{request}
+"""
+
+
+def resolve_orca_worktree(orca: str, workspace: Path, explicit_worktree: str) -> str:
+    if explicit_worktree:
+        return explicit_worktree
+    res = run_cmd([orca, "repo", "list", "--json"])
+    if res.returncode == 0:
+        try:
+            repos = json.loads(res.stdout).get("result", {}).get("repos", [])
+            ws_str = str(workspace.resolve())
+            best_path = None
+            for r in repos:
+                rp = r.get("path")
+                if not rp:
+                    continue
+                rp_norm = str(Path(rp).resolve())
+                if ws_str == rp_norm or ws_str.startswith(rp_norm + os.sep):
+                    if best_path is None or len(rp_norm) > len(best_path):
+                        best_path = rp_norm
+            if best_path:
+                return f"path:{best_path}"
+        except Exception:
+            pass
+    return f"path:{workspace}"
+
+
+def cmd_invoke(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    workspace.mkdir(parents=True, exist_ok=True)
+    prompt = build_atlas_prompt(args.request, workspace, args.project or "", args.workflow)
+
+    if args.dry_run:
+        print(prompt)
+        return 0
+
+    orca = resolve_orca_bin()
+    worktree_sel = resolve_orca_worktree(orca, workspace, getattr(args, "worktree", None) or "")
+    if args.mode == "worker":
+        spec_dir = workspace / ".orca-atlas"
+        spec_dir.mkdir(exist_ok=True)
+        spec_file = spec_dir / f"atlas-spec-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
+        spec_file.write_text(prompt, encoding="utf-8")
+        cmd = [
+            orca, "orchestration", "worker-start",
+            "--environment", "local",
+            "--spec-file", str(spec_file),
+            "--worktree", worktree_sel,
+            "--agent", args.agent,
+            "--task-title", args.title or f"Atlas: {args.request[:48]}",
+            "--json",
+        ]
+        if args.run_id:
+            cmd.extend(["--run", args.run_id])
+        if args.keep_open:
+            cmd.append("--keep-open")
+    else:
+        cmd = [
+            orca, "agent", "launch",
+            "--environment", "local",
+            "--agent", args.agent,
+            "--worktree", worktree_sel,
+            "--prompt", prompt,
+            "--json",
+        ]
+        if args.surface:
+            cmd.extend(["--surface", args.surface])
+        if args.focus:
+            cmd.append("--focus")
+
+    res = run_cmd(cmd)
+    if res.stdout:
+        print(res.stdout.strip())
+    if res.stderr:
+        print(res.stderr.strip(), file=sys.stderr)
+    return res.returncode
+
+
+def main() -> int:
+    # Support natural-language shorthand: `atlas "Build me a tool..."`
+    known_subcommands = {"doctor", "init", "projects", "status", "digest", "verify-approval", "run"}
+    argv = sys.argv[1:]
+    if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
+        argv = ["run"] + argv
+
+    parser = argparse.ArgumentParser(
+        prog="atlas",
+        description="Orca Consulting Firm v3 — Runnable Atlas entry point & project state helper.",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    p_doc = sub.add_parser("doctor", help="Verify Orca CLI and runtime readiness")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_init = sub.add_parser("init", help="Create a durable project record (BRIEF.md)")
+    p_init.add_argument("slug", help="Short project slug")
+    p_init.add_argument("--name", help="Human-readable project name")
+    p_init.add_argument("--goal", required=True, help="Project goal")
+    p_init.add_argument("--constraints", help="Constraints and must-preserve facts")
+    p_init.add_argument("--ac", action="append", help="Acceptance criterion (repeatable)")
+    p_init.add_argument("--workspace", default=".", help="Workspace directory")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing BRIEF.md")
+    p_init.add_argument("--json", action="store_true")
+    p_init.set_defaults(func=cmd_init)
+
+    p_proj = sub.add_parser("projects", help="List projects in a workspace (including legacy v2)")
+    p_proj.add_argument("--workspace", default=".", help="Workspace directory")
+    p_proj.add_argument("--json", action="store_true")
+    p_proj.set_defaults(func=cmd_projects)
+
+    p_stat = sub.add_parser("status", help="Show canonical project status (and optionally reconcile with Orca)")
+    p_stat.add_argument("--workspace", default=".", help="Workspace directory")
+    p_stat.add_argument("--project", help="Project ID or name substring")
+    p_stat.add_argument("--reconcile", action="store_true", help="Query Orca runtime to reconcile live run/task/worker status")
+    p_stat.add_argument("--json", action="store_true")
+    p_stat.set_defaults(func=cmd_status)
+
+    p_dig = sub.add_parser("digest", help="Compute sha256 digests for deliverable files/directories")
+    p_dig.add_argument("paths", nargs="+", help="Files or directories to hash")
+    p_dig.add_argument("--base-dir", default=".", help="Base directory for relative paths")
+    p_dig.add_argument("--json", action="store_true")
+    p_dig.set_defaults(func=cmd_digest)
+
+    p_ver = sub.add_parser("verify-approval", help="Check whether deliverables still match Gauge's latest APPROVED digests")
+    p_ver.add_argument("project_dir", help="Path to project folder")
+    p_ver.add_argument("--json", action="store_true")
+    p_ver.set_defaults(func=cmd_verify_approval)
+
+    p_run = sub.add_parser("run", help="Invoke Atlas in Orca with a natural-language request")
+    p_run.add_argument("request", help="Natural-language goal or instruction for Atlas")
+    p_run.add_argument("--workspace", default=".", help="Target workspace directory")
+    p_run.add_argument("--worktree", help="Explicit Orca worktree selector (auto-resolved from registered Orca repos if omitted)")
+    p_run.add_argument("--project", help="Explicit project ID to resume or target")
+    p_run.add_argument("--agent", default="claude", help="Orca agent ID (e.g. claude, codex, antigravity)")
+    p_run.add_argument("--workflow", default="auto", choices=["auto", "start", "resume", "execute", "coordinate", "review"])
+    p_run.add_argument("--mode", default="launch", choices=["launch", "worker"], help="launch = interactive Orca tab; worker = supervised Orca orchestration worker")
+    p_run.add_argument("--surface", choices=["chat", "terminal"], help="Preferred Orca launch surface")
+    p_run.add_argument("--focus", action="store_true", help="Focus the launched Orca tab")
+    p_run.add_argument("--run-id", help="Existing Orca run ID (for --mode worker)")
+    p_run.add_argument("--title", help="Task title (for --mode worker)")
+    p_run.add_argument("--keep-open", action="store_true", help="Keep worker open after completion")
+    p_run.add_argument("--dry-run", action="store_true", help="Print resolved Atlas prompt without launching Orca")
+    p_run.set_defaults(func=cmd_invoke)
+
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
