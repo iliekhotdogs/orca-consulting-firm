@@ -1,0 +1,76 @@
+{
+  "ci-pending.json": {
+    "exit_code": 2,
+    "output": {
+      "valid": false,
+      "code": "CI_PENDING",
+      "package": "FINAL_DELIVERABLE",
+      "review": "/Users/wesleypang/Documents/gemini/consulting-firm/release-evidence/v4-live-acceptance/projects/2026-12-02-pitch-ranker/qa/REVIEW-round-2.md",
+      "round": 2,
+      "verdict": "APPROVED",
+      "manifest_sha256": "d2d8d7f679c606caadbe1e076a08d97e9c8575473cc6e1576f6a356f41e4257f",
+      "checked_files": 4,
+      "mismatches": [],
+      "ready_to_merge": false,
+      "merge_authorized": false,
+      "ci": {
+        "passed": false,
+        "status": "CI_PENDING",
+        "reason": "1 required CI check(s) still pending.",
+        "pending": [
+          "unit-tests"
+        ],
+        "passed_checks": [],
+        "ci_candidate": "d2d8d7f679c606caadbe1e076a08d97e9c8575473cc6e1576f6a356f41e4257f"
+      }
+    }
+  },
+  "ci-stale.json": {
+    "exit_code": 2,
+    "output": {
+      "valid": false,
+      "code": "STALE_CI_CANDIDATE",
+      "package": "FINAL_DELIVERABLE",
+      "review": "/Users/wesleypang/Documents/gemini/consulting-firm/release-evidence/v4-live-acceptance/projects/2026-12-02-pitch-ranker/qa/REVIEW-round-2.md",
+      "round": 2,
+      "verdict": "APPROVED",
+      "manifest_sha256": "d2d8d7f679c606caadbe1e076a08d97e9c8575473cc6e1576f6a356f41e4257f",
+      "checked_files": 4,
+      "mismatches": [],
+      "ready_to_merge": false,
+      "merge_authorized": false,
+      "ci": {
+        "passed": false,
+        "status": "STALE_CI_CANDIDATE",
+        "reason": "CI checks ran on candidate '0000000000000000000000000000000000000000000000000000000000000000', which does not match current candidate 'd2d8d7f679c606caadbe1e076a08d97e9c8575473cc6e1576f6a356f41e4257f'.",
+        "ci_candidate": "0000000000000000000000000000000000000000000000000000000000000000",
+        "expected_candidate": "d2d8d7f679c606caadbe1e076a08d97e9c8575473cc6e1576f6a356f41e4257f"
+      }
+    }
+  },
+  "ci-pass.json": {
+    "exit_code": 0,
+    "output": {
+      "valid": true,
+      "code": "VALID",
+      "package": "FINAL_DELIVERABLE",
+      "review": "/Users/wesleypang/Documents/gemini/consulting-firm/release-evidence/v4-live-acceptance/projects/2026-12-02-pitch-ranker/qa/REVIEW-round-2.md",
+      "round": 2,
+      "verdict": "APPROVED",
+      "manifest_sha256": "d2d8d7f679c606caadbe1e076a08d97e9c8575473cc6e1576f6a356f41e4257f",
+      "checked_files": 4,
+      "mismatches": [],
+      "ready_to_merge": true,
+      "merge_authorized": false,
+      "ci": {
+        "passed": true,
+        "status": "CI_PASSED",
+        "reason": "All 1 required CI check(s) passed for candidate d2d8d7f679c6.",
+        "passed_checks": [
+          "unit-tests"
+        ],
+        "ci_candidate": "d2d8d7f679c606caadbe1e076a08d97e9c8575473cc6e1576f6a356f41e4257f"
+      }
+    }
+  }
+}

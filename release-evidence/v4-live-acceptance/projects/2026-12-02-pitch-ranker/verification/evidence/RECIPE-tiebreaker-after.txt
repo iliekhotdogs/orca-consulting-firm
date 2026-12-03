@@ -1,0 +1,7 @@
+Command:
+python3 -I -c "import json,sys; sys.path.insert(0,'artifacts'); from scorer import rank_pitches; print(','.join(p['name'] for p in rank_pitches(json.load(open('artifacts/sample_pitches.json')))))"
+
+Stdout:
+BetaVision,AlphaBot,GammaSync
+
+Verdict: PASS

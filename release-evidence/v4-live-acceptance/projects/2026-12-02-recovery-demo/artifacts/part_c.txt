@@ -1,0 +1,5 @@
+Part C verified output
+Line 2: summary C
+Line 3: sibling to verified T-6A
+Line 4: recovery demo 2026-12-02
+Line 5: end of part C

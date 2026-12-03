@@ -6,7 +6,7 @@ SKILL_SRC="$KIT_ROOT/skills/atlas/SKILL.md"
 SKILL_DEST="$HOME/.agents/skills/atlas"
 BIN_DEST="$HOME/.local/bin"
 
-echo "Installing Orca Consulting Firm v3 from: $KIT_ROOT"
+echo "Installing Orca Consulting Firm v4 from: $KIT_ROOT"
 
 chmod +x "$KIT_ROOT/bin/atlas"
 
@@ -37,5 +37,5 @@ echo "Running diagnostics (atlas doctor)..."
 }
 
 echo ""
-echo "Orca Consulting Firm v3 is installed and ready."
+echo "Orca Consulting Firm v4 is installed and ready."
 echo "Try: atlas \"Build me a small tool to compare hackathon ideas.\" --workspace /path/to/workspace"

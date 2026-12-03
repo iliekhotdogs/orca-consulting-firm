@@ -1,0 +1,4 @@
+Recipe: RECIPE-tiebreaker (baseline, pre-fix) run 2026-12-02
+Expected: BetaVision,AlphaBot,GammaSync
+Actual:   AlphaBot,BetaVision,GammaSync
+Verdict:  FAIL

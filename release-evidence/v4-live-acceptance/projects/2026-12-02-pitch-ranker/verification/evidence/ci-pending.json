@@ -1,0 +1,11 @@
+{
+  "candidate": "d2d8d7f679c606caadbe1e076a08d97e9c8575473cc6e1576f6a356f41e4257f",
+  "checks": [
+    {
+      "name": "unit-tests",
+      "status": "in_progress",
+      "conclusion": "",
+      "required": true
+    }
+  ]
+}

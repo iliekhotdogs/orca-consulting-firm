@@ -1,0 +1,48 @@
+{
+  "updated_at": "2026-12-03T03:07:00+00:00",
+  "run_id": "run_c3c1ec587812",
+  "reconcile_count": 3,
+  "orca_error": null,
+  "verified_handoffs": [
+    "T-6A",
+    "T-6B",
+    "T-6C"
+  ],
+  "incomplete_handoffs": {},
+  "retry_dispatched_tasks": [
+    "task_72fbb13d3261"
+  ],
+  "tasks": [
+    {
+      "task_id": "task_d5113a13aa65",
+      "title": "T-6A: Produce verified summary A",
+      "task_state": "completed",
+      "latest_dispatch_id": "ctx_874f7cb19faf",
+      "worker_state": "succeeded",
+      "worker_liveness": "exited",
+      "decision": "REUSE_VERIFIED_OUTPUT",
+      "reason": "Verified handoff exists (HANDOFF-01-a.md); do not re-run."
+    },
+    {
+      "task_id": "task_7e17167b1ab9",
+      "title": "T-6B: Produce verified summary B",
+      "task_state": "completed",
+      "latest_dispatch_id": "ctx_077309874282",
+      "worker_state": "succeeded",
+      "worker_liveness": "exited",
+      "decision": "REUSE_VERIFIED_OUTPUT",
+      "reason": "Verified handoff exists (HANDOFF-02-b.md); do not re-run."
+    },
+    {
+      "task_id": "task_72fbb13d3261",
+      "title": "T-6C: Produce verified summary C",
+      "task_state": "completed",
+      "latest_dispatch_id": "ctx_156f9555d4d0",
+      "worker_state": "stopped",
+      "worker_liveness": "exited",
+      "decision": "REUSE_VERIFIED_OUTPUT",
+      "reason": "Verified handoff exists (HANDOFF-03-c.md); do not re-run."
+    }
+  ],
+  "actions_needed": []
+}

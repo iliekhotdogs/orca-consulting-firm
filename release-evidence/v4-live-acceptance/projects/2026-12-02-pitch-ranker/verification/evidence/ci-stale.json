@@ -1,0 +1,11 @@
+{
+  "candidate": "0000000000000000000000000000000000000000000000000000000000000000",
+  "checks": [
+    {
+      "name": "unit-tests",
+      "status": "completed",
+      "conclusion": "success",
+      "required": true
+    }
+  ]
+}
