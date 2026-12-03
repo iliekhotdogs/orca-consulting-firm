@@ -13,7 +13,7 @@
    - `Forge`: Implement code + unit/integration tests.
    - `Grunt 2` (optional): Run full test suite, linter, and typecheck; record exact command outputs.
    - `Quill` (if needed): Update `README.md` / usage docs.
-   - Use `Helm` + `WORKSTREAMS.md` + `HANDOFF-*.md` when engineering, UI, and docs have integration dependencies.
+   - Use `Helm` + `FISHBONE.json` + `HANDOFF-*.md` when engineering, UI, and docs have integration dependencies.
 4. **Review (`Self-Check` or `Gauge`):**
    - Routine/bounded changes: Self-check with test output and update `BRIEF.md`.
    - Higher-stakes or integrated builds: `Gauge` audits the exact deliverable version against `BRIEF.md` (max 3 rounds focused / max 4 rounds coordinated). Any substantive edit after approval triggers a **targeted `Gauge` recheck** before delivery.

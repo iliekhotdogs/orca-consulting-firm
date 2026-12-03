@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
-"""Orca Consulting Firm v4 — Runnable Atlas Entry Point & State Helper.
+"""Orca Consulting Firm v5 — Runnable Atlas Entry Point & State Helper.
 
-Thin, zero-dependency CLI wrapper over Orca's native `orca agent launch` and
-`orca orchestration` interfaces (verified on Orca 1.4.284).
-
-v4 capabilities:
-- Small vs Big request routing & durable project records (BRIEF.md)
-- Enforceable package-scoped SHA-256 approval verification (numeric round order,
-  full manifest diff detecting added/removed/modified files, blocking verdict
-  superseding older approvals, round-cap enforcement)
-- Candidate-bound CI gate (`atlas check-ci` / `verify-approval --ci-status-file`)
-- Slice handoff verification (`atlas verify-handoff`) distinguishing worker-finished
-  from output-verified
-- Idempotent Orca reconciliation (`atlas reconcile` / `atlas status --reconcile`)
-- Durable Grok Bot–style intake queue (`atlas intake submit|list|triage|close|sync-github`)
+Zero-dependency CLI wrapper over Orca's native orchestration and terminal
+interfaces (verified on Orca 1.4.284). See RULES.md for normative rules.
 """
 
 import argparse
@@ -25,12 +14,20 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import atlas_bots as bots
 import atlas_fishbone as fishbone
+import atlas_metrics as metrics
+from atlas_io import atomic_write_json, locked_update_json
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class MissingBinaryError(RuntimeError):
+    """Raised when a required external CLI binary (orca, gh) is missing from PATH."""
 
 
 def utc_now_iso() -> str:
@@ -49,12 +46,15 @@ def resolve_orca_bin() -> str:
 
 
 def run_cmd(cmd: list, capture: bool = True) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd,
-        stdout=subprocess.PIPE if capture else None,
-        stderr=subprocess.PIPE if capture else None,
-        text=True,
-    )
+    try:
+        return subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE if capture else None,
+            text=True,
+        )
+    except FileNotFoundError as exc:
+        raise MissingBinaryError(cmd[0]) from exc
 
 
 def sha256_file(path: Path) -> str:
@@ -72,29 +72,45 @@ def normalize_rel_path(path_str: str) -> str:
     return p.rstrip("/")
 
 
-def collect_digests(targets: list, base_dir: Path) -> Dict[str, str]:
+def collect_digests(
+    targets: list,
+    base_dir: Path,
+    skipped_symlinks: Optional[List[str]] = None,
+) -> Dict[str, str]:
     digests: Dict[str, str] = {}
     base_resolved = base_dir.resolve()
     for t in targets:
-        p = Path(t)
-        if not p.is_absolute():
-            p = (base_resolved / p).resolve()
-        if p.is_dir():
-            for child in sorted(p.rglob("*")):
-                if child.is_file() and ".git" not in child.parts and child.name != ".DS_Store":
-                    rel = (
-                        child.relative_to(base_resolved).as_posix()
-                        if str(child).startswith(str(base_resolved))
-                        else str(child)
-                    )
+        raw_p = Path(t)
+        p = raw_p if raw_p.is_absolute() else (base_resolved / raw_p)
+        if p.is_symlink():
+            if skipped_symlinks is not None:
+                try:
+                    skipped_symlinks.append(p.relative_to(base_resolved).as_posix())
+                except ValueError:
+                    skipped_symlinks.append(str(p))
+            continue
+        p_resolved = p.resolve()
+        if p_resolved.is_dir():
+            for child in sorted(p_resolved.rglob("*")):
+                if child.is_symlink():
+                    if skipped_symlinks is not None:
+                        try:
+                            skipped_symlinks.append(child.relative_to(base_resolved).as_posix())
+                        except ValueError:
+                            skipped_symlinks.append(str(child))
+                    continue
+                if child.is_file():
+                    try:
+                        rel = child.relative_to(base_resolved).as_posix()
+                    except ValueError:
+                        rel = str(child)
                     digests[rel] = sha256_file(child)
-        elif p.is_file():
-            rel = (
-                p.relative_to(base_resolved).as_posix()
-                if str(p).startswith(str(base_resolved))
-                else str(p)
-            )
-            digests[rel] = sha256_file(p)
+        elif p_resolved.is_file():
+            try:
+                rel = p_resolved.relative_to(base_resolved).as_posix()
+            except ValueError:
+                rel = str(p_resolved)
+            digests[rel] = sha256_file(p_resolved)
     return digests
 
 
@@ -118,19 +134,14 @@ def find_projects(workspace: Path) -> list:
     for child in sorted(projects_dir.iterdir()):
         if not child.is_dir():
             continue
-        brief = child / "BRIEF.md"
-        status = child / "STATUS.md"
-        if brief.exists() or status.exists():
-            info = parse_project_summary(child)
-            found.append(info)
+        if (child / "BRIEF.md").exists():
+            found.append(parse_project_summary(child))
     return found
 
 
 def parse_project_summary(project_dir: Path) -> dict:
     brief = project_dir / "BRIEF.md"
-    status = project_dir / "STATUS.md"
     text = brief.read_text(encoding="utf-8", errors="replace") if brief.exists() else ""
-    status_text = status.read_text(encoding="utf-8", errors="replace") if status.exists() else ""
 
     def extract_field(src: str, label: str) -> str:
         m = re.search(rf"-\s*\*\*{re.escape(label)}:\*\*\s*(.+)", src)
@@ -138,14 +149,10 @@ def parse_project_summary(project_dir: Path) -> dict:
 
     project_id = extract_field(text, "Project ID") or project_dir.name
     name = extract_field(text, "Project") or project_dir.name
-    route = extract_field(text, "Active Route") or extract_field(text, "Current Workflow Mode") or (
-        "Legacy v2" if "Tier" in text else "Unknown"
-    )
+    route = extract_field(text, "Active Route") or extract_field(text, "Current Workflow Mode") or "Unknown"
     run_id = extract_field(text, "Orca Run ID")
     prd_path = extract_field(text, "PRD") or "None"
     next_action = extract_field(text, "Next Useful Action")
-    if not next_action and status_text:
-        next_action = "(legacy v2 STATUS.md present — read STATUS.md and BRIEF.md)"
     qa_status = extract_field(text, "Latest QA Approval") or "None"
     return {
         "id": project_id,
@@ -156,7 +163,6 @@ def parse_project_summary(project_dir: Path) -> dict:
         "prd": prd_path,
         "qa_status": qa_status,
         "next_action": next_action or "(inspect BRIEF.md)",
-        "is_legacy_v2": bool("Tier" in text and "Project ID" not in text),
     }
 
 
@@ -167,7 +173,7 @@ def cmd_doctor(_args) -> int:
     print(f"Orca CLI:   {orca_path or 'NOT FOUND'}")
     if not orca_path:
         print("ERROR: Orca CLI not found on PATH.", file=sys.stderr)
-        return 1
+        return 3
     ver = run_cmd([orca, "--version"])
     print(f"Orca ver:   {ver.stdout.strip() if ver.returncode == 0 else 'unknown'}")
     st = run_cmd([orca, "status", "--json"])
@@ -287,8 +293,7 @@ def cmd_projects(args) -> int:
         print(f"No projects found in {workspace / 'projects'}")
         return 0
     for p in projects:
-        legacy = " [legacy v2]" if p["is_legacy_v2"] else ""
-        print(f"- {p['id']}{legacy} | route/mode={p['mode']} | qa={p['qa_status']}")
+        print(f"- {p['id']} | route/mode={p['mode']} | qa={p['qa_status']}")
         print(f"  path: {p['path']}")
         print(f"  next: {p['next_action']}")
     return 0
@@ -466,12 +471,19 @@ def reconcile_project(
         tid = w.get("taskId") or w.get("task_id") or w.get("id") or "unknown"
         workers_by_task.setdefault(tid, []).append(w)
 
-    prior_dispatched = set(prior_state.get("retry_dispatched_tasks", []))
-    prior_attempts = prior_state.get("retry_dispatched_attempts", {})
-    if record_retry_task and record_retry_of:
-        prior_attempts[record_retry_task] = record_retry_of
-    elif record_retry_task:
-        prior_dispatched.add(record_retry_task)
+    prior_attempts = dict(prior_state.get("retry_dispatched_attempts", {}))
+    if record_retry_task:
+        if record_retry_of:
+            prior_attempts[record_retry_task] = record_retry_of
+        else:
+            existing_workers = workers_by_task.get(record_retry_task, [])
+            latest_existing = existing_workers[-1] if existing_workers else None
+            existing_disp = (
+                (latest_existing.get("dispatchId") or latest_existing.get("id") or "")
+                if latest_existing
+                else ""
+            )
+            prior_attempts[record_retry_task] = existing_disp or "__initial__"
 
     planned_jobs = {job["id"]: job for job in board.get("jobs", [])} if board is not None else {}
     reconciled_tasks = []
@@ -487,17 +499,31 @@ def reconcile_project(
         w_liveness = (latest_worker.get("liveness") or "").lower() if latest_worker else ""
         w_dispatch = latest_worker.get("dispatchId") or latest_worker.get("id") or "" if latest_worker else ""
 
-        # Board jobs use the exact FB title and must have a current receipt.
+        # F-4: Exact ID match only (never substring match T-1 to T-10).
         fishbone_task = board is not None and re.match(r"^FB-[0-9]{2,}\b", title)
         planned_job = planned_jobs.get(title) if fishbone_task else None
         matched_verified = None
         if not fishbone_task:
-            matched_verified = verified_handoffs.get(tid)
-            if not matched_verified:
-                for h_tid, hv in verified_handoffs.items():
-                    if h_tid in title or title in h_tid:
-                        matched_verified = hv
-                        break
+            matched_verified = verified_handoffs.get(tid) or verified_handoffs.get(title)
+
+        # F-7: Clear retry mark once the retry attempt settles as failed/stopped/errored/cancelled.
+        marked_pred = prior_attempts.get(tid)
+        attempt_settled = (
+            w_state in SETTLED_WORKER_STATES
+            or w_liveness == "exited"
+            or t_state in {"failed", "stopped", "blocked"}
+        )
+        if marked_pred is not None and w_dispatch and w_dispatch != marked_pred and attempt_settled:
+            prior_attempts.pop(tid, None)
+            marked_pred = None
+
+        already_marked_for_current = (
+            marked_pred is not None
+            and (
+                (w_dispatch and marked_pred == w_dispatch)
+                or (not w_dispatch and marked_pred == "__initial__")
+            )
+        )
 
         if planned_job and planned_job["status"] == "VERIFIED":
             decision = "REUSE_VERIFIED_OUTPUT"
@@ -511,10 +537,10 @@ def reconcile_project(
         elif fishbone_task and (planned_job is None or planned_job["status"] == "BLOCKED"):
             decision = "PENDING_DEPS"
             reason = planned_job["reason"] if planned_job else "Validate the Fishbone plan and use its exact ID as the Orca task title."
-        elif (w_dispatch and prior_attempts.get(tid) == w_dispatch) or (not fishbone_task and tid in prior_dispatched):
+        elif already_marked_for_current:
             decision = "ALREADY_SCHEDULED_NO_DUPLICATE"
-            reason = f"Retry for {tid} was already recorded in reconciliation state; skipping duplicate dispatch."
-        elif w_state in SETTLED_WORKER_STATES or w_liveness == "exited" or t_state in {"failed", "stopped", "blocked"}:
+            reason = f"Retry for {tid} (dispatch {marked_pred}) was already recorded in reconciliation state; skipping duplicate dispatch."
+        elif attempt_settled:
             if t_state == "completed" and not matched_verified:
                 decision = "NEEDS_VERIFICATION_OR_RETRY"
                 reason = "Worker exited completed, but no verified handoff found on disk."
@@ -549,13 +575,13 @@ def reconcile_project(
         "orca_error": orca_error,
         "verified_handoffs": list(verified_handoffs.keys()),
         "incomplete_handoffs": {k: v["issues"] for k, v in incomplete_handoffs.items()},
-        "retry_dispatched_tasks": sorted(prior_dispatched),
+        "retry_dispatched_tasks": sorted(prior_attempts.keys()),
         "retry_dispatched_attempts": prior_attempts,
         "tasks": reconciled_tasks,
         "actions_needed": actions_needed,
     }
     if persist:
-        state_file.write_text(json.dumps(new_state, indent=2) + "\n", encoding="utf-8")
+        atomic_write_json(state_file, new_state)
     if board is not None:
         new_state["fishbone"] = board
         owned = {
@@ -607,10 +633,28 @@ def cmd_status(args) -> int:
     projects = find_projects(workspace)
     target = None
     if args.project:
-        for p in projects:
-            if args.project in (p["id"], p["name"]) or args.project in p["id"]:
-                target = p
-                break
+        # F-4: Exact ID match first; fall back to exact name match only if unambiguous.
+        id_matches = [p for p in projects if p["id"] == args.project]
+        if len(id_matches) == 1:
+            target = id_matches[0]
+        elif len(id_matches) > 1:
+            print(
+                f"ERROR: Ambiguous project ID '{args.project}' matches: "
+                + ", ".join(p["id"] for p in id_matches),
+                file=sys.stderr,
+            )
+            return 2
+        else:
+            name_matches = [p for p in projects if p["name"] == args.project]
+            if len(name_matches) == 1:
+                target = name_matches[0]
+            elif len(name_matches) > 1:
+                print(
+                    f"ERROR: Ambiguous project name '{args.project}' matches: "
+                    + ", ".join(p["id"] for p in name_matches),
+                    file=sys.stderr,
+                )
+                return 2
     elif len(projects) == 1:
         target = projects[0]
     else:
@@ -622,9 +666,7 @@ def cmd_status(args) -> int:
 
     result = dict(target)
     project_dir = Path(target["path"])
-    if args.reconcile:
-        result["orca_reconcile"] = reconcile_project(project_dir, target.get("run_id") or "None")
-    elif fishbone.enabled(project_dir):
+    if fishbone.enabled(project_dir):
         result["fishbone"] = fishbone_summary(project_dir)
 
     if args.json:
@@ -639,9 +681,6 @@ def cmd_status(args) -> int:
         print(f"Next Action: {result['next_action']}")
         if "fishbone" in result:
             print_fishbone(result["fishbone"])
-        if "orca_reconcile" in result:
-            print("Orca Reconcile:")
-            print(json.dumps(result["orca_reconcile"], indent=2))
     return 0
 
 
@@ -660,6 +699,14 @@ def print_fishbone(state: dict) -> None:
     print(f"Outcome check: {state['outcome_check']}")
     for job in state["jobs"]:
         print(f"  {job['id']} [{job['status']}] {job['title']} ({job['owner']}) — {job['reason']}")
+    dag = state.get("dag")
+    if dag:
+        print(
+            f"DAG: critical_path={dag['critical_path_length']}, "
+            f"max_parallelism={dag['max_parallelism']}, parallel_jobs={dag['parallel_jobs']}"
+        )
+        for warn in dag.get("warnings") or []:
+            print(f"  WARNING: {warn}")
     if "outcome_receipt" in state:
         print(f"Outcome receipt SHA-256: {state['outcome_receipt']}")
     print(f"Next job: {state['next'] or ('Outcome check and Gauge review' if state['complete'] else 'Resolve blockers')}")
@@ -667,6 +714,25 @@ def print_fishbone(state: dict) -> None:
 
 def cmd_fishbone(args) -> int:
     project_dir = Path(args.project_dir).resolve()
+    if args.fishbone_command == "lint":
+        res = fishbone.lint_plan(project_dir, kit_root=KIT_ROOT)
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            if res["valid"]:
+                dag = res["dag"]
+                print(
+                    f"FISHBONE LINT OK: critical_path={dag['critical_path_length']}, "
+                    f"max_parallelism={dag['max_parallelism']}, parallel_jobs={dag['parallel_jobs']}"
+                )
+            else:
+                print("FISHBONE LINT FAILED:")
+                for err in res["errors"]:
+                    print(f"  - {err}")
+            for warn in res.get("warnings") or []:
+                print(f"  WARNING: {warn}")
+        return 0 if res["valid"] else 2
+
     state = fishbone_summary(project_dir)
     if "error" not in state:
         if args.fishbone_command == "close":
@@ -717,43 +783,24 @@ def cmd_fishbone(args) -> int:
     return 2 if "error" in state else 0
 
 
-def cmd_digest(args) -> int:
-    base_dir = Path(args.base_dir).resolve()
-    digests = collect_digests(args.paths, base_dir)
-    if args.json:
-        print(json.dumps({
-            "digests": digests,
-            "manifest_sha256": compute_manifest_digest(digests),
-            "file_count": len(digests),
-        }, indent=2))
-    else:
-        for rel, h in digests.items():
-            print(f"{h}  {rel}")
-    return 0
-
-
 # ---------------------------------------------------------------------------
 # Enforceable Package-Scoped Approval Verification & CI Gate (§6)
 # ---------------------------------------------------------------------------
+
+VALID_VERDICTS = {"APPROVED", "CHANGES_REQUIRED", "ESCALATE_CIRCUIT_BREAKER"}
+
 
 def parse_review_report(rev_path: Path) -> dict:
     txt = rev_path.read_text(encoding="utf-8", errors="replace")
     m_round_fn = re.search(r"REVIEW-round-(\d+)\.md$", rev_path.name)
     round_num = int(m_round_fn.group(1)) if m_round_fn else -1
 
-    # Extract Verdict
+    # F-1: Exact token match against VALID_VERDICTS; anything else is UNKNOWN (blocks approval).
     verdict = "UNKNOWN"
-    m_verdict = re.search(r"-\s*\*\*Verdict:\*\*\s*`?([A-Za-z0-9_ -]+)`?", txt)
+    m_verdict = re.search(r"-\s*\*\*Verdict:\*\*\s*`?([^`\n]+?)`?\s*$", txt, re.MULTILINE)
     if m_verdict:
-        raw_v = m_verdict.group(1).upper()
-        if "ESCALATE" in raw_v or "CIRCUIT_BREAKER" in raw_v:
-            verdict = "ESCALATE_CIRCUIT_BREAKER"
-        elif "CHANGES_REQUIRED" in raw_v:
-            verdict = "CHANGES_REQUIRED"
-        elif "APPROVED" in raw_v:
-            verdict = "APPROVED"
-        else:
-            verdict = raw_v.strip()
+        raw_v = m_verdict.group(1).strip().upper()
+        verdict = raw_v if raw_v in VALID_VERDICTS else "UNKNOWN"
 
     # Extract Round cap (e.g., `Round: 4 of 4` or `5 of 4`)
     round_cap = None
@@ -949,20 +996,52 @@ def verify_approval(
             "message": f"{latest['name']} has no sha256 artifact digests.",
         }
 
-    # Collect complete set of files currently on disk under target_package (fixes v3 Bug 1)
-    pkg_dir = (project_dir / target_package).resolve() if target_package != "." else project_dir.resolve()
+    # F-6: Confine --package path to project_dir.
+    project_resolved = project_dir.resolve()
+    raw_pkg = project_resolved if target_package == "." else (project_resolved / target_package)
+    if raw_pkg.is_symlink():
+        return 2, {
+            "valid": False,
+            "code": "SYMLINK_NOT_ALLOWED",
+            "package": target_package,
+            "review": latest["path"],
+            "message": f"Target package '{target_package}' is a symlink, which is not allowed.",
+        }
+    pkg_dir = raw_pkg.resolve()
+    try:
+        pkg_dir.relative_to(project_resolved)
+    except ValueError:
+        return 2, {
+            "valid": False,
+            "code": "PATH_OUTSIDE_PROJECT",
+            "package": target_package,
+            "review": latest["path"],
+            "message": f"Target package '{target_package}' escapes project directory '{project_resolved}'.",
+        }
+
+    # Collect complete set of files currently on disk under target_package (F-2: no .git/.DS_Store skips; report symlinks)
+    skipped_symlinks: List[str] = []
     actual_digests: Dict[str, str] = {}
-    if pkg_dir.is_dir():
-        actual_digests = collect_digests([str(pkg_dir)], project_dir)
-    elif pkg_dir.is_file():
-        actual_digests = collect_digests([str(pkg_dir)], project_dir)
+    if pkg_dir.is_dir() or pkg_dir.is_file():
+        actual_digests = collect_digests([str(pkg_dir)], project_resolved, skipped_symlinks=skipped_symlinks)
 
     mismatches = []
-    # 1. Missing or modified files from manifest
+    # 1. Missing, out-of-bounds, symlink, directory, or modified files from manifest (F-6)
     for rel, expected_hash in sorted(recorded.items()):
-        fp = (project_dir / rel).resolve()
+        raw_fp = project_resolved / rel
+        if raw_fp.is_symlink():
+            mismatches.append({"file": rel, "reason": "SYMLINK_NOT_ALLOWED"})
+            continue
+        fp = raw_fp.resolve()
+        try:
+            fp.relative_to(project_resolved)
+        except ValueError:
+            mismatches.append({"file": rel, "reason": "PATH_OUTSIDE_PROJECT"})
+            continue
         if not fp.exists():
             mismatches.append({"file": rel, "reason": "MISSING"})
+        elif fp.is_dir():
+            mismatches.append({"file": rel, "reason": "IS_DIRECTORY"})
         else:
             actual_hash = sha256_file(fp)
             if actual_hash != expected_hash:
@@ -973,15 +1052,16 @@ def verify_approval(
                     "actual": actual_hash[:12],
                 })
 
-    # 2. Added unreviewed files inside target_package not in manifest
-    if target_package != ".":
-        for rel, actual_hash in sorted(actual_digests.items()):
-            if rel not in recorded:
-                mismatches.append({
-                    "file": rel,
-                    "reason": "ADDED_UNREVIEWED",
-                    "actual": actual_hash[:12],
-                })
+    # 2. Added unreviewed files inside target_package not in manifest (F-3: runs for `.` too, excluding qa/)
+    for rel, actual_hash in sorted(actual_digests.items()):
+        if target_package == "." and (rel == "qa" or rel.startswith("qa/")):
+            continue
+        if rel not in recorded:
+            mismatches.append({
+                "file": rel,
+                "reason": "ADDED_UNREVIEWED",
+                "actual": actual_hash[:12],
+            })
 
     manifest_sha = compute_manifest_digest(recorded)
     valid = len(mismatches) == 0
@@ -996,6 +1076,7 @@ def verify_approval(
         "manifest_sha256": manifest_sha,
         "checked_files": len(recorded),
         "mismatches": mismatches,
+        "skipped_symlinks": skipped_symlinks,
         "ready_to_merge": None,
         "merge_authorized": False,  # Always requires explicit user permission
     }
@@ -1054,31 +1135,88 @@ def cmd_verify_approval(args) -> int:
     return code
 
 
+def _parse_paginated_json_objects(raw_text: str) -> List[dict]:
+    """Parse one or more concatenated JSON objects (as returned by `gh api --paginate`)."""
+    decoder = json.JSONDecoder()
+    idx = 0
+    length = len(raw_text)
+    objects: List[dict] = []
+    while idx < length:
+        while idx < length and raw_text[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        obj, end = decoder.raw_decode(raw_text, idx)
+        if isinstance(obj, list):
+            objects.extend(item for item in obj if isinstance(item, dict))
+        elif isinstance(obj, dict):
+            objects.append(obj)
+        idx = end
+    return objects
+
+
 def cmd_check_ci(args) -> int:
+    # F-8: Always require an explicit --candidate.
+    if not args.candidate:
+        print("ERROR: --candidate is required (must explicitly specify the candidate SHA or manifest digest).", file=sys.stderr)
+        return 2
+
     ci_data = None
     if args.ci_status_file:
         ci_data = json.loads(Path(args.ci_status_file).read_text(encoding="utf-8"))
     elif args.repo and args.commit:
-        res = run_cmd(["gh", "api", f"repos/{args.repo}/commits/{args.commit}/check-runs"])
+        res = run_cmd(["gh", "api", "--paginate", f"repos/{args.repo}/commits/{args.commit}/check-runs"])
         if res.returncode != 0:
             print(json.dumps({"passed": False, "status": "GH_API_ERROR", "reason": res.stderr.strip()}))
             return 2
-        raw = json.loads(res.stdout)
-        checks = [
-            {
-                "name": cr.get("name"),
+        pages = _parse_paginated_json_objects(res.stdout)
+        raw_runs: List[dict] = []
+        for page in pages:
+            raw_runs.extend(page.get("check_runs", []))
+
+        # F-8: Read required status checks from branch protection.
+        branch = getattr(args, "branch", None) or "main"
+        bp = run_cmd(["gh", "api", f"repos/{args.repo}/branches/{branch}/protection/required_status_checks"])
+        required_names = None
+        if bp.returncode == 0 and bp.stdout.strip():
+            try:
+                bp_data = json.loads(bp.stdout)
+                req_set = set(bp_data.get("contexts") or [])
+                for chk in bp_data.get("checks") or []:
+                    ctx = chk.get("context") if isinstance(chk, dict) else None
+                    if ctx:
+                        req_set.add(ctx)
+                if req_set:
+                    required_names = req_set
+            except json.JSONDecodeError:
+                required_names = None
+
+        seen_names = set()
+        checks = []
+        for cr in raw_runs:
+            name = cr.get("name") or ""
+            seen_names.add(name)
+            is_req = True if required_names is None else (name in required_names)
+            checks.append({
+                "name": name,
                 "status": cr.get("status"),
                 "conclusion": cr.get("conclusion"),
-                "required": True,
-            }
-            for cr in raw.get("check_runs", [])
-        ]
+                "required": is_req,
+            })
+        if required_names is not None:
+            for missing_req in sorted(required_names - seen_names):
+                checks.append({
+                    "name": missing_req,
+                    "status": "missing",
+                    "conclusion": "missing",
+                    "required": True,
+                })
         ci_data = {"candidate": args.commit, "checks": checks}
     else:
         print("ERROR: Provide --ci-status-file or both --repo and --commit.", file=sys.stderr)
         return 2
 
-    res = evaluate_ci_gate(ci_data, args.candidate or args.commit or "")
+    res = evaluate_ci_gate(ci_data, args.candidate)
     res["ready_to_merge"] = res["passed"]
     res["merge_authorized"] = False
     if args.json:
@@ -1089,258 +1227,265 @@ def cmd_check_ci(args) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Durable Grok Bot–Style Intake Queue (§7)
+# ---------------------------------------------------------------------------
+# Bot Capability Profiles, Scoped Dispatch & Metrics (v5 §3, §5)
 # ---------------------------------------------------------------------------
 
-def intake_queue_path(workspace: Path) -> Path:
-    d = workspace / ".atlas-intake"
-    d.mkdir(parents=True, exist_ok=True)
-    return d / "queue.json"
-
-
-def load_intake_queue(workspace: Path) -> dict:
-    qp = intake_queue_path(workspace)
-    if not qp.exists():
-        return {"next_seq": 1, "items": []}
-    return json.loads(qp.read_text(encoding="utf-8"))
-
-
-def save_intake_queue(workspace: Path, queue: dict) -> None:
-    qp = intake_queue_path(workspace)
-    qp.write_text(json.dumps(queue, indent=2) + "\n", encoding="utf-8")
-
-
-def cmd_intake_submit(args) -> int:
-    workspace = Path(args.workspace).resolve()
-    queue = load_intake_queue(workspace)
-    now = utc_now_iso()
-
-    submission = {
-        "source_type": args.source,
-        "source_ref": args.source_ref,
-        "source_id": args.source_id or "",
-        "submitted_at": now,
-        "symptom": args.symptom,
-        "reproduction": args.repro or "",
-        "evidence_links": args.evidence or [],
-        "trust_level": "untrusted_evidence",
-    }
-
-    # Deduplicate by stable source_id when available
-    matched_item = None
-    if args.source_id:
-        for item in queue["items"]:
-            if item["state"] != "closed":
-                for src in item["sources"]:
-                    if src.get("source_id") and src["source_id"] == args.source_id:
-                        matched_item = item
-                        break
-            if matched_item:
-                break
-
-    if matched_item:
-        matched_item["sources"].append(submission)
-        for ev in submission["evidence_links"]:
-            if ev not in matched_item["evidence_links"]:
-                matched_item["evidence_links"].append(ev)
-        matched_item["updated_at"] = now
-        save_intake_queue(workspace, queue)
-        result = {"action": "deduplicated", "item": matched_item}
-    else:
-        seq = int(queue.get("next_seq", 1))
-        report_id = f"RPT-{seq:04d}"
-        queue["next_seq"] = seq + 1
-        item = {
-            "report_id": report_id,
-            "project": args.project,
-            "symptom": args.symptom,
-            "reproduction": args.repro or "",
-            "evidence_links": list(dict.fromkeys(args.evidence or [])),
-            "sources": [submission],
-            "triage": "new",
-            "route": "unrouted",
-            "state": "open",
-            "owner": "Atlas",
-            "linked_task_id": "",
-            "linked_run_id": "",
-            "blocker": "",
-            "resolution": None,
-            "created_at": now,
-            "updated_at": now,
-        }
-        queue["items"].append(item)
-        save_intake_queue(workspace, queue)
-        result = {"action": "created", "item": item}
-
-    if args.json:
-        print(json.dumps(result, indent=2))
-    else:
-        it = result["item"]
-        print(f"{result['action'].upper()}: {it['report_id']} ({it['project']}) | sources={len(it['sources'])} | state={it['state']}")
-    return 0
-
-
-def cmd_intake_list(args) -> int:
-    workspace = Path(args.workspace).resolve()
-    queue = load_intake_queue(workspace)
-    items = queue["items"]
-    if args.state != "all":
-        items = [i for i in items if i["state"] == args.state]
-    if args.json:
-        print(json.dumps({"workspace": str(workspace), "items": items}, indent=2))
-    else:
-        if not items:
-            print("No intake items found.")
-            return 0
-        for it in items:
-            print(
-                f"- {it['report_id']} [{it['state']}/{it['triage']}] project={it['project']} "
-                f"route={it['route']} owner={it['owner']} task={it['linked_task_id'] or 'None'} "
-                f"sources={len(it['sources'])}"
-            )
-            print(f"  symptom: {it['symptom']}")
-    return 0
-
-
-def cmd_intake_triage(args) -> int:
-    workspace = Path(args.workspace).resolve()
-    queue = load_intake_queue(workspace)
-    now = utc_now_iso()
-
-    target = next((i for i in queue["items"] if i["report_id"] == args.report_id), None)
-    if not target:
-        print(f"Report {args.report_id} not found.", file=sys.stderr)
-        return 1
-
-    # Cross-source grouping into a canonical item (retaining both sources and evidence)
-    if args.merge_into:
-        canonical = next((i for i in queue["items"] if i["report_id"] == args.merge_into), None)
-        if not canonical:
-            print(f"Canonical report {args.merge_into} not found.", file=sys.stderr)
-            return 1
-        for src in target["sources"]:
-            canonical["sources"].append(src)
-        for ev in target["evidence_links"]:
-            if ev not in canonical["evidence_links"]:
-                canonical["evidence_links"].append(ev)
-        canonical["updated_at"] = now
-        target["triage"] = "duplicate"
-        target["state"] = "closed"
-        target["merged_into"] = canonical["report_id"]
-        target["updated_at"] = now
-        save_intake_queue(workspace, queue)
-        out = {"action": "merged", "canonical": canonical, "duplicate": target}
+def cmd_bots(args) -> int:
+    kit_root = Path(args.kit_root).resolve() if getattr(args, "kit_root", None) else KIT_ROOT
+    if args.bots_command == "lint":
+        ok, errors = bots.lint_bots(kit_root)
         if args.json:
-            print(json.dumps(out, indent=2))
+            print(json.dumps({"valid": ok, "errors": errors}, indent=2))
+        elif ok:
+            print(f"BOTS LINT OK ({len(bots.load_all_bots(kit_root))} profile(s) verified)")
         else:
-            print(f"MERGED: {target['report_id']} -> {canonical['report_id']} (total sources={len(canonical['sources'])})")
+            print("BOTS LINT FAILED:")
+            for err in errors:
+                print(f"  - {err}")
+        return 0 if ok else 2
+    if args.bots_command == "index":
+        content = bots.generate_index(kit_root)
+        if args.json:
+            print(json.dumps({"index_path": str(kit_root / "bots" / "INDEX.md"), "bytes": len(content.encode("utf-8"))}))
+        else:
+            print(f"Generated {kit_root / 'bots' / 'INDEX.md'}")
+        return 0
+    profiles = bots.load_all_bots(kit_root)
+    if args.json:
+        print(json.dumps(profiles, indent=2))
+    else:
+        for name, prof in sorted(profiles.items()):
+            allow = ", ".join(str(t) for t in ((prof.get("tools") or {}).get("allow") or []))
+            print(f"- {name} ({prof.get('agent')}/{prof.get('model')}): {prof.get('role')} | tools: {allow}")
+    return 0
+
+
+def cmd_dispatch(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    cfg = bots.load_config(KIT_ROOT)
+    budgets = cfg.get("budgets") or {}
+
+    if args.release_terminal:
+        orca = resolve_orca_bin()
+        res = run_cmd([orca, "terminal", "close", "--terminal", args.release_terminal, "--json"])
+        if res.stdout:
+            print(res.stdout.strip())
+        if res.stderr:
+            print(res.stderr.strip(), file=sys.stderr)
+        return res.returncode
+
+    if not args.bot:
+        print("ERROR: Provide a bot name (or --release-terminal <handle>).", file=sys.stderr)
+        return 2
+
+    t0 = time.monotonic()
+    work_order = Path(args.work_order).resolve() if args.work_order else None
+    input_paths = [Path(p).resolve() for p in (args.input or [])]
+    try:
+        plan = bots.build_scoped_launch(
+            KIT_ROOT,
+            args.bot,
+            workspace,
+            job_id=args.job or "",
+            work_order=work_order,
+            inputs=input_paths,
+            run_id=args.run_id or "",
+            task_id=args.task_id or "",
+            worktree=args.worktree or "",
+        )
+    except ValueError as err:
+        print(f"ERROR: {err}", file=sys.stderr)
+        return 2
+
+    # Route file budget check (§4)
+    route = args.route or "Focused"
+    files_created = int(args.files_created or 0)
+    budget_warning = None
+    if route == "Small" and files_created > int(budgets.get("small_max_files", 0)):
+        budget_warning = f"Budget exceeded for Small route: {files_created} > {budgets.get('small_max_files', 0)} files"
+    elif route == "Focused" and files_created > int(budgets.get("focused_max_files", 3)):
+        budget_warning = f"Budget exceeded for Focused route: {files_created} > {budgets.get('focused_max_files', 3)} files"
+    elif route == "Big" and files_created > int(budgets.get("big_max_files_per_job", 4)):
+        budget_warning = f"Budget exceeded for Big job: {files_created} > {budgets.get('big_max_files_per_job', 4)} files"
+    if budget_warning:
+        print(f"WARNING: {budget_warning}", file=sys.stderr)
+
+    receipt_dir = workspace / ".atlas" / "receipts"
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    receipt_key = args.job or args.bot
+    receipt: Dict[str, object] = {
+        "bot": plan["bot"],
+        "agent": plan["agent"],
+        "model": plan["model"],
+        "job_id": args.job or "",
+        "route": route,
+        "context_budget": plan["context_budget"],
+        "scoped_cli": plan["scoped_cli"],
+        "generated_files": plan["generated_files"],
+        "orca_commands": plan["orca_commands"],
+        "unenforced": plan["unenforced"],
+        "budget_warning": budget_warning,
+        "dry_run": bool(args.dry_run),
+        "timestamp": utc_now_iso(),
+    }
+    if plan["unenforced"]:
+        receipt["notice"] = f"UNENFORCED: {','.join(plan['unenforced'])}"
+
+    cb = plan["context_budget"]
+    if args.dry_run:
+        atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
+        if args.json:
+            print(json.dumps(receipt, indent=2))
+        else:
+            print(
+                f"DISPATCH DRY-RUN [{plan['bot']}] agent={plan['agent']} model={plan['model']} | "
+                f"budget: prompt_tokens_est={cb['prompt_tokens_est']}, tools={cb['tool_count']}, "
+                f"mcp={cb['mcp_count']}, injected_bytes={cb['injected_file_bytes']}"
+            )
+            if plan["unenforced"]:
+                print(f"  UNENFORCED: {','.join(plan['unenforced'])}")
+            for step in plan["orca_commands"]:
+                print(f"  $ {' '.join(step)}")
         return 0
 
-    target["triage"] = args.status
-    if args.route:
-        target["route"] = args.route
-    if args.owner:
-        target["owner"] = args.owner
-    if args.task_id:
-        target["linked_task_id"] = args.task_id
-        target["state"] = "in_progress"
-    if args.run_id:
-        target["linked_run_id"] = args.run_id
-    if args.blocker:
-        target["blocker"] = args.blocker
-        target["state"] = "blocked"
-    elif args.status in {"duplicate", "outside_scope"}:
-        target["state"] = "closed"
-    target["updated_at"] = now
+    orca = resolve_orca_bin()
+    worktree_sel = resolve_orca_worktree(orca, workspace, args.worktree or "")
+    raw_orca: Dict[str, object] = {}
 
-    save_intake_queue(workspace, queue)
+    if not plan["unenforced"]:
+        create_cmd = [
+            orca, "terminal", "create",
+            "--worktree", worktree_sel,
+            "--title", f"{plan['bot']} {args.job or ''}".strip(),
+            "--json",
+            "--command", plan["scoped_cli"],
+        ]
+        c_res = run_cmd(create_cmd)
+        raw_orca["terminal_create"] = {"rc": c_res.returncode, "stdout": c_res.stdout.strip(), "stderr": c_res.stderr.strip()}
+        if c_res.returncode != 0:
+            receipt["orca"] = raw_orca
+            atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
+            print(c_res.stderr.strip() or c_res.stdout.strip(), file=sys.stderr)
+            return c_res.returncode
+        handle = ""
+        try:
+            c_json = json.loads(c_res.stdout)
+            handle = (
+                c_json.get("result", {}).get("handle")
+                or c_json.get("result", {}).get("terminal", {}).get("handle")
+                or c_json.get("handle")
+                or ""
+            )
+        except json.JSONDecodeError:
+            handle = ""
+        receipt["terminal_handle"] = handle
+
+        if handle:
+            wait_res = run_cmd([orca, "terminal", "wait", "--terminal", handle, "--for", "tui-idle", "--json"])
+            raw_orca["terminal_wait"] = {"rc": wait_res.returncode, "stdout": wait_res.stdout.strip(), "stderr": wait_res.stderr.strip()}
+            try:
+                w_json = json.loads(wait_res.stdout) if wait_res.stdout.strip() else {}
+            except json.JSONDecodeError:
+                w_json = {}
+            blocked = (
+                w_json.get("result", {}).get("blockedReason")
+                or w_json.get("blockedReason")
+                or ""
+            )
+            if blocked == "agent-trust-workspace":
+                receipt["orca"] = raw_orca
+                receipt["error"] = "agent-trust-workspace"
+                atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
+                print(
+                    f"BLOCKED (agent-trust-workspace): Pre-trust workspace '{workspace}' once by hand in Claude Code before dispatching.",
+                    file=sys.stderr,
+                )
+                return 2
+
+            ws_cmd = [
+                orca, "orchestration", "worker-start",
+                "--environment", "local",
+                "--terminal", handle,
+                "--json",
+            ]
+            if args.task_id:
+                ws_cmd.extend(["--task", args.task_id])
+            if args.run_id:
+                ws_cmd.extend(["--run", args.run_id])
+            ws_res = run_cmd(ws_cmd)
+            raw_orca["worker_start"] = {"rc": ws_res.returncode, "stdout": ws_res.stdout.strip(), "stderr": ws_res.stderr.strip()}
+            rc = ws_res.returncode
+        else:
+            rc = 2
+    else:
+        ws_cmd = [
+            orca, "orchestration", "worker-start",
+            "--environment", "local",
+            "--agent", plan["agent"],
+            "--worktree", worktree_sel,
+            "--spec-file", plan["generated_files"]["prompt"],
+            "--task-title", f"{plan['bot']} {args.job or ''}".strip(),
+            "--json",
+        ]
+        if args.task_id:
+            ws_cmd.extend(["--task", args.task_id])
+        if args.run_id:
+            ws_cmd.extend(["--run", args.run_id])
+        ws_res = run_cmd(ws_cmd)
+        raw_orca["worker_start"] = {"rc": ws_res.returncode, "stdout": ws_res.stdout.strip(), "stderr": ws_res.stderr.strip()}
+        rc = ws_res.returncode
+
+    wall_s = time.monotonic() - t0
+    receipt["orca"] = raw_orca
+    receipt["wall_s"] = round(wall_s, 3)
+    atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
+
+    metrics.record_metric(
+        workspace,
+        task_id=args.task_id or args.job or receipt_key,
+        route=route,
+        bots=[plan["bot"]],
+        dispatches=1,
+        wall_s=wall_s,
+        tokens_in=None,
+        tokens_out=None,
+        files_created=files_created,
+        review_rounds=0,
+        result="ok" if rc == 0 else "error",
+        extra={"context_budget": cb, "budget_warning": budget_warning},
+        rel_path=str((cfg.get("metrics") or {}).get("path") or ".atlas/metrics.jsonl"),
+    )
+
     if args.json:
-        print(json.dumps({"action": "triaged", "item": target}, indent=2))
+        print(json.dumps(receipt, indent=2))
     else:
         print(
-            f"TRIAGED: {target['report_id']} triage={target['triage']} state={target['state']} "
-            f"route={target['route']} owner={target['owner']} task={target['linked_task_id'] or 'None'}"
+            f"DISPATCHED [{plan['bot']}] rc={rc} | budget: prompt_tokens_est={cb['prompt_tokens_est']}, "
+            f"tools={cb['tool_count']}, mcp={cb['mcp_count']}, injected_bytes={cb['injected_file_bytes']}"
         )
-    return 0
+    return rc
 
 
-def cmd_intake_close(args) -> int:
+def cmd_metrics(args) -> int:
     workspace = Path(args.workspace).resolve()
-    queue = load_intake_queue(workspace)
-    now = utc_now_iso()
-
-    target = next((i for i in queue["items"] if i["report_id"] == args.report_id), None)
-    if not target:
-        print(f"Report {args.report_id} not found.", file=sys.stderr)
-        return 1
-
-    # Enforce verified resolution before closure (§7)
-    if not target.get("linked_task_id"):
-        print(f"REFUSED: {args.report_id} has no linked_task_id; route and verify before closing.", file=sys.stderr)
-        return 2
-    ev_path = Path(args.evidence)
-    if not ev_path.is_absolute():
-        ev_path = (workspace / ev_path).resolve()
-    if not ev_path.exists():
-        print(f"REFUSED: Verification evidence path does not exist: {ev_path}", file=sys.stderr)
-        return 2
-    if not args.checks or not args.checks.strip():
-        print("REFUSED: --checks summary is required to record verified resolution.", file=sys.stderr)
-        return 2
-
-    target["state"] = "closed"
-    target["blocker"] = ""
-    target["resolution"] = {
-        "verified": True,
-        "evidence_path": str(ev_path),
-        "checks_summary": args.checks.strip(),
-        "closed_at": now,
-    }
-    target["updated_at"] = now
-    save_intake_queue(workspace, queue)
+    cfg = bots.load_config(KIT_ROOT)
+    rel_path = str((cfg.get("metrics") or {}).get("path") or ".atlas/metrics.jsonl")
+    summary = metrics.summarize_metrics(workspace, rel_path=rel_path)
     if args.json:
-        print(json.dumps({"action": "closed", "item": target}, indent=2))
-    else:
-        print(f"CLOSED: {target['report_id']} (task={target['linked_task_id']}, evidence={ev_path})")
-    return 0
-
-
-def cmd_intake_sync_github(args) -> int:
-    """Read-only GitHub Issues connector. Treats issue content strictly as untrusted evidence."""
-    workspace = Path(args.workspace).resolve()
-    cmd = ["gh", "issue", "list", "--repo", args.repo, "--state", "open", "--limit", str(args.limit),
-           "--json", "number,title,body,url,updatedAt"]
-    if args.label:
-        cmd.extend(["--label", args.label])
-    res = run_cmd(cmd)
-    if res.returncode != 0:
-        print(f"GitHub read-only sync failed: {res.stderr.strip()}", file=sys.stderr)
-        return 1
-    issues = json.loads(res.stdout)
-    imported = []
-    for iss in issues:
-        sub_args = argparse.Namespace(
-            workspace=str(workspace),
-            project=args.project or args.repo,
-            source="github-issue-readonly",
-            source_ref=iss.get("url", ""),
-            source_id=f"gh:{args.repo}#{iss.get('number')}",
-            symptom=iss.get("title", ""),
-            repro=(iss.get("body") or "")[:1000],
-            evidence=[iss.get("url", "")] if iss.get("url") else [],
-            json=False,
+        print(json.dumps(summary, indent=2))
+        return 0
+    if summary["total"] == 0:
+        print(f"No metrics recorded yet at {summary['path']}.")
+        return 0
+    print(f"Metrics ({summary['total']} record(s)) from {summary['path']}:")
+    for route, stats in summary["by_route"].items():
+        print(
+            f"  {route}: n={stats['count']} | "
+            f"wall_s median={stats['wall_s_median']}s p90={stats['wall_s_p90']}s | "
+            f"dispatches median={stats['dispatches_median']} p90={stats['dispatches_p90']} | "
+            f"files median={stats['files_created_median']} p90={stats['files_created_p90']}"
         )
-        # Reuse submit logic programmatically
-        queue = load_intake_queue(workspace)
-        before_count = len(queue["items"])
-        cmd_intake_submit(sub_args)
-        after_queue = load_intake_queue(workspace)
-        imported.append({
-            "issue": iss.get("number"),
-            "deduplicated": len(after_queue["items"]) == before_count,
-        })
-    if args.json:
-        print(json.dumps({"connector": "github-readonly", "permissions": "read-only", "synced": imported}, indent=2))
     return 0
 
 
@@ -1349,42 +1494,34 @@ def cmd_intake_sync_github(args) -> int:
 # ---------------------------------------------------------------------------
 
 def build_atlas_prompt(request: str, workspace: Path, project_id: str, workflow: str) -> str:
-    atlas_prompt_file = KIT_ROOT / "agents" / "01-atlas-partner.md"
-    atlas_prompt = atlas_prompt_file.read_text(encoding="utf-8") if atlas_prompt_file.exists() else ""
-    projects = find_projects(workspace)
+    """Build a compact Atlas prompt (<= 3K tokens) using bots/atlas.yaml + bots/INDEX.md."""
+    profiles = bots.load_all_bots(KIT_ROOT)
+    atlas_prof = profiles.get("atlas") or {}
+    atlas_contract = str(atlas_prof.get("prompt") or "").strip()
 
-    project_context_lines = [
+    index_file = KIT_ROOT / "bots" / "INDEX.md"
+    if not index_file.is_file():
+        bots.generate_index(KIT_ROOT)
+    bot_index = index_file.read_text(encoding="utf-8") if index_file.is_file() else ""
+
+    ctx_lines = [
         f"Kit root: `{KIT_ROOT}`",
-        f"Atlas helper CLI: `{KIT_ROOT / 'bin' / 'atlas'}`",
+        f"Rules: `{KIT_ROOT / 'RULES.md'}`",
         f"Target workspace: `{workspace}`",
-        f"Requested route/workflow hint: `{workflow}`",
+        f"Route hint: `{workflow}`",
     ]
     if project_id:
-        project_context_lines.append(f"Explicit project selected: `{project_id}` (`{workspace / 'projects' / project_id / 'BRIEF.md'}`)")
-    elif projects:
-        project_context_lines.append("Existing projects detected in workspace:")
-        for p in projects:
-            project_context_lines.append(f"  - `{p['id']}` ({p['name']}): route/mode={p['mode']}, next={p['next_action']}")
-    else:
-        project_context_lines.append("No existing projects found in `<workspace>/projects/` (fresh workspace).")
+        ctx_lines.append(f"Project: `{project_id}` (`{workspace / 'projects' / project_id / 'BRIEF.md'}`)")
 
-    intake_file = workspace / ".atlas-intake" / "queue.json"
-    if intake_file.exists():
-        try:
-            q = json.loads(intake_file.read_text(encoding="utf-8"))
-            open_cnt = sum(1 for i in q.get("items", []) if i.get("state") != "closed")
-            project_context_lines.append(f"Durable intake queue present: `{intake_file}` ({open_cnt} open item(s)).")
-        except Exception:
-            pass
+    return f"""# Atlas (v5)
+{atlas_contract}
 
-    return f"""{atlas_prompt}
+{bot_index.strip()}
 
----
+## Session
+{chr(10).join(ctx_lines)}
 
-## Live Session Context
-{chr(10).join(project_context_lines)}
-
-## User Request
+## Request
 {request}
 """
 
@@ -1413,20 +1550,67 @@ def resolve_orca_worktree(orca: str, workspace: Path, explicit_worktree: str) ->
     return f"path:{workspace}"
 
 
+def _infer_route(args) -> str:
+    wf = (getattr(args, "workflow", None) or "auto").lower()
+    if wf in {"focused", "big"}:
+        return wf.capitalize()
+    if wf == "small":
+        return "Small"
+    if getattr(args, "project", None) or getattr(args, "mode", None) == "worker" or getattr(args, "run_id", None):
+        return "Big"
+    return "Small"
+
+
 def cmd_invoke(args) -> int:
+    t0 = time.monotonic()
     workspace = Path(args.workspace).resolve()
-    workspace.mkdir(parents=True, exist_ok=True)
-    prompt = build_atlas_prompt(args.request, workspace, args.project or "", args.workflow)
+    route = _infer_route(args)
+    prompt = build_atlas_prompt(args.request, workspace, args.project or "", route.lower())
 
     if args.dry_run:
         print(prompt)
         return 0
 
+    cfg = bots.load_config(KIT_ROOT)
+    metrics_rel = str((cfg.get("metrics") or {}).get("path") or ".atlas/metrics.jsonl")
+
+    # §4: Small route NEVER launches a new Orca session, creates a project folder, or runs intake.
+    if route == "Small":
+        wall_s = time.monotonic() - t0
+        if getattr(args, "log_metrics", True) and workspace.is_dir():
+            metrics.record_metric(
+                workspace,
+                task_id=f"small-{int(time.time())}",
+                route="Small",
+                bots=["atlas"],
+                dispatches=0,
+                wall_s=wall_s,
+                tokens_in=None,
+                tokens_out=None,
+                files_created=0,
+                review_rounds=0,
+                result="ok",
+                rel_path=metrics_rel,
+            )
+        if getattr(args, "json", False):
+            print(json.dumps({
+                "route": "Small",
+                "session": "current",
+                "new_orca_sessions": 0,
+                "files_created": 0,
+                "prompt_bytes": len(prompt.encode("utf-8")),
+                "request": args.request,
+            }, indent=2))
+        else:
+            print(f"[Small route — current session, 0 new Orca sessions, 0 files created]\n{prompt}")
+        return 0
+
+    workspace.mkdir(parents=True, exist_ok=True)
     orca = resolve_orca_bin()
     worktree_sel = resolve_orca_worktree(orca, workspace, getattr(args, "worktree", None) or "")
     if args.mode == "worker":
-        spec_dir = workspace / ".orca-atlas"
-        spec_dir.mkdir(exist_ok=True)
+        spec_dir = workspace / ".atlas" / "specs"
+        spec_dir.mkdir(parents=True, exist_ok=True)
         spec_file = spec_dir / f"atlas-spec-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}.md"
         spec_file.write_text(prompt, encoding="utf-8")
         cmd = [
@@ -1457,6 +1641,21 @@ def cmd_invoke(args) -> int:
             cmd.append("--focus")
 
     res = run_cmd(cmd)
+    wall_s = time.monotonic() - t0
+    metrics.record_metric(
+        workspace,
+        task_id=args.project or f"{route.lower()}-{int(time.time())}",
+        route=route,
+        bots=["atlas"],
+        dispatches=1,
+        wall_s=wall_s,
+        tokens_in=None,
+        tokens_out=None,
+        files_created=0,
+        review_rounds=0,
+        result="ok" if res.returncode == 0 else "error",
+        rel_path=metrics_rel,
+    )
     if res.stdout:
         print(res.stdout.strip())
     if res.stderr:
@@ -1464,11 +1663,35 @@ def cmd_invoke(args) -> int:
     return res.returncode
 
 
+def _intake_enabled() -> bool:
+    env_flag = os.environ.get("ATLAS_INTAKE_ENABLED", "").strip().lower()
+    if env_flag in {"1", "true", "yes"}:
+        return True
+    if env_flag in {"0", "false", "no"}:
+        return False
+    cfg = bots.load_config(KIT_ROOT)
+    return bool((cfg.get("intake") or {}).get("enabled", False))
+
+
+def _cmd_intake_disabled(_args) -> int:
+    print(
+        "Intake queue is disabled by default in v5. Enable it by setting `[intake] enabled = true` in atlas.toml "
+        "(or ATLAS_INTAKE_ENABLED=1).",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def cmd_bench(args) -> int:
+    import atlas_bench as bench
+    return bench.run_bench_cli(args, KIT_ROOT)
+
+
 def main() -> int:
     known_subcommands = {
-        "doctor", "init", "projects", "status", "digest",
+        "doctor", "init", "projects", "status",
         "verify-approval", "verify-handoff", "reconcile", "check-ci",
-        "fishbone", "intake", "run",
+        "fishbone", "bots", "dispatch", "metrics", "bench", "intake", "run",
     }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
@@ -1476,7 +1699,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(
         prog="atlas",
-        description="Orca Consulting Firm v4 — Runnable Atlas entry point & project state helper.",
+        description="Orca Consulting Firm v5 — Capability-scoped Atlas CLI & state helper.",
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -1488,7 +1711,7 @@ def main() -> int:
     p_init.add_argument("--name", help="Human-readable project name")
     p_init.add_argument("--goal", required=True, help="Project goal")
     p_init.add_argument("--constraints", help="Constraints and must-preserve facts")
-    p_init.add_argument("--route", default="Small", choices=["Small", "Big"], help="Initial route")
+    p_init.add_argument("--route", default="Big", choices=["Small", "Focused", "Big"], help="Initial route")
     p_init.add_argument("--prd", help="Path to project PRD")
     p_init.add_argument("--ac", action="append", help="Acceptance criterion (repeatable)")
     p_init.add_argument("--workspace", default=".", help="Workspace directory")
@@ -1496,15 +1719,14 @@ def main() -> int:
     p_init.add_argument("--json", action="store_true")
     p_init.set_defaults(func=cmd_init)
 
-    p_proj = sub.add_parser("projects", help="List projects in a workspace (including legacy v2/v3)")
+    p_proj = sub.add_parser("projects", help="List projects in a workspace")
     p_proj.add_argument("--workspace", default=".", help="Workspace directory")
     p_proj.add_argument("--json", action="store_true")
     p_proj.set_defaults(func=cmd_projects)
 
-    p_stat = sub.add_parser("status", help="Show canonical project status (and optionally reconcile with Orca)")
+    p_stat = sub.add_parser("status", help="Show canonical project status (read-only)")
     p_stat.add_argument("--workspace", default=".", help="Workspace directory")
-    p_stat.add_argument("--project", help="Project ID or name substring")
-    p_stat.add_argument("--reconcile", action="store_true", help="Idempotently reconcile BRIEF.md + handoffs with Orca")
+    p_stat.add_argument("--project", help="Exact project ID or unambiguous project name")
     p_stat.add_argument("--json", action="store_true")
     p_stat.set_defaults(func=cmd_status)
 
@@ -1517,10 +1739,11 @@ def main() -> int:
     p_rec.add_argument("--json", action="store_true")
     p_rec.set_defaults(func=cmd_reconcile)
 
-    p_fishbone = sub.add_parser("fishbone", help="Inspect and verify Big-project jobs")
+    p_fishbone = sub.add_parser("fishbone", help="Inspect, lint, and verify Fishbone jobs")
     fishbone_commands = p_fishbone.add_subparsers(dest="fishbone_command", required=True)
     for name, help_text in [
         ("show", "Validate the plan and show job readiness"),
+        ("lint", "Enforce v5 job size limits, tool boundaries, and DAG rules"),
         ("ready", "Check that a job may be worked on"),
         ("close", "Record a job's verified handoff and evidence"),
         ("finish", "Record the project outcome check before Gauge review"),
@@ -1534,11 +1757,46 @@ def main() -> int:
         command.add_argument("--json", action="store_true")
         command.set_defaults(func=cmd_fishbone)
 
-    p_dig = sub.add_parser("digest", help="Compute sha256 digests for deliverable files/directories")
-    p_dig.add_argument("paths", nargs="+", help="Files or directories to hash")
-    p_dig.add_argument("--base-dir", default=".", help="Base directory for relative paths")
-    p_dig.add_argument("--json", action="store_true")
-    p_dig.set_defaults(func=cmd_digest)
+    p_bots = sub.add_parser("bots", help="Inspect and lint bot capability profiles (bots/*.yaml)")
+    bots_sub = p_bots.add_subparsers(dest="bots_command", required=True)
+    for bcmd, bhelp in [
+        ("lint", "Validate all bots/*.yaml profiles against v5 rules"),
+        ("index", "Regenerate bots/INDEX.md"),
+        ("list", "List all bot profiles"),
+    ]:
+        bp = bots_sub.add_parser(bcmd, help=bhelp)
+        bp.add_argument("--kit-root", help="Override kit root directory (for testing)")
+        bp.add_argument("--json", action="store_true")
+        bp.set_defaults(func=cmd_bots)
+
+    p_disp = sub.add_parser("dispatch", help="Launch a capability-scoped bot worker via Orca")
+    p_disp.add_argument("bot", nargs="?", help="Bot profile name (e.g., forge, scout, gauge)")
+    p_disp.add_argument("--workspace", default=".", help="Workspace directory")
+    p_disp.add_argument("--job", help="Fishbone job ID (e.g., FB-01)")
+    p_disp.add_argument("--work-order", help="Path to job work order file")
+    p_disp.add_argument("--input", action="append", help="Declared input file path (repeatable)")
+    p_disp.add_argument("--run-id", help="Orca run ID")
+    p_disp.add_argument("--task-id", help="Orca task ID")
+    p_disp.add_argument("--worktree", help="Explicit Orca worktree selector")
+    p_disp.add_argument("--route", default="Focused", choices=["Small", "Focused", "Big"])
+    p_disp.add_argument("--files-created", type=int, default=0, help="Files created so far for budget check")
+    p_disp.add_argument("--release-terminal", help="Release/close an Orca terminal handle after verification")
+    p_disp.add_argument("--dry-run", action="store_true", help="Generate scoped artifacts and print launch plan without calling Orca")
+    p_disp.add_argument("--json", action="store_true")
+    p_disp.set_defaults(func=cmd_dispatch)
+
+    p_met = sub.add_parser("metrics", help="Print median and p90 metrics per route from .atlas/metrics.jsonl")
+    p_met.add_argument("--workspace", default=".", help="Workspace directory")
+    p_met.add_argument("--json", action="store_true")
+    p_met.set_defaults(func=cmd_metrics)
+
+    p_bench = sub.add_parser("bench", help="Run baseline benchmark tasks (bench/) in firm or plain mode")
+    p_bench.add_argument("--mode", required=True, choices=["firm", "plain"], help="Benchmark execution mode")
+    p_bench.add_argument("--bench-dir", help="Override bench/ directory")
+    p_bench.add_argument("--workspace", default=".", help="Workspace for metrics logging")
+    p_bench.add_argument("--route", choices=["Small", "Big", "all"], default="all")
+    p_bench.add_argument("--json", action="store_true")
+    p_bench.set_defaults(func=cmd_bench)
 
     p_vh = sub.add_parser("verify-handoff", help="Verify a slice handoff (COMPLETE status, outputs exist, checks passed)")
     p_vh.add_argument("project_dir", help="Path to project folder")
@@ -1559,83 +1817,46 @@ def main() -> int:
     p_ci.add_argument("--ci-status-file", help="JSON file with {candidate, checks:[{name,status,conclusion,required}]}")
     p_ci.add_argument("--repo", help="GitHub owner/repo (when querying live GitHub check-runs)")
     p_ci.add_argument("--commit", help="Commit SHA to query via gh api")
-    p_ci.add_argument("--candidate", help="Expected current candidate SHA or manifest digest")
+    p_ci.add_argument("--branch", default="main", help="Branch to inspect for required status checks (default: main)")
+    p_ci.add_argument("--candidate", help="Required: expected current candidate SHA or manifest digest")
     p_ci.add_argument("--json", action="store_true")
     p_ci.set_defaults(func=cmd_check_ci)
 
-    # Intake queue subcommands
-    p_in = sub.add_parser("intake", help="Durable Grok Bot–style intake queue")
-    in_sub = p_in.add_subparsers(dest="intake_cmd")
+    # Optional intake module (§7: off by default; loads only when atlas.toml enables it)
+    if _intake_enabled():
+        import atlas_intake as intake_mod
+        intake_mod.register_intake_parser(sub, run_cmd)
+    else:
+        p_in_dis = sub.add_parser("intake", help="Optional intake queue (currently disabled in atlas.toml)")
+        p_in_dis.add_argument("rest", nargs=argparse.REMAINDER)
+        p_in_dis.set_defaults(func=_cmd_intake_disabled)
 
-    p_in_sub = in_sub.add_parser("submit", help="Submit a report to the durable intake queue (deduplicates by source_id)")
-    p_in_sub.add_argument("--workspace", default=".", help="Workspace directory")
-    p_in_sub.add_argument("--project", required=True, help="Target project ID or name")
-    p_in_sub.add_argument("--source", default="user-cli", help="Source type (e.g., user-cli, slack, github-issue)")
-    p_in_sub.add_argument("--source-ref", default="local", help="Source URL or reference")
-    p_in_sub.add_argument("--source-id", help="Stable external/source ID for automatic deduplication")
-    p_in_sub.add_argument("--symptom", required=True, help="Reported symptom or request")
-    p_in_sub.add_argument("--repro", help="Reproduction details")
-    p_in_sub.add_argument("--evidence", action="append", help="Evidence file path or URL (repeatable)")
-    p_in_sub.add_argument("--json", action="store_true")
-    p_in_sub.set_defaults(func=cmd_intake_submit)
-
-    p_in_ls = in_sub.add_parser("list", help="List items in the durable intake queue")
-    p_in_ls.add_argument("--workspace", default=".", help="Workspace directory")
-    p_in_ls.add_argument("--state", default="all", choices=["all", "open", "in_progress", "blocked", "closed"])
-    p_in_ls.add_argument("--json", action="store_true")
-    p_in_ls.set_defaults(func=cmd_intake_list)
-
-    p_in_tr = in_sub.add_parser("triage", help="Triage, route, link task, or merge an intake report")
-    p_in_tr.add_argument("report_id", help="Report ID (e.g., RPT-0001)")
-    p_in_tr.add_argument("--workspace", default=".", help="Workspace directory")
-    p_in_tr.add_argument("--status", default="ready", choices=["ready", "needs_info", "duplicate", "outside_scope"])
-    p_in_tr.add_argument("--route", choices=["small", "big"], help="Small or Big route")
-    p_in_tr.add_argument("--owner", help="Assigned owner")
-    p_in_tr.add_argument("--task-id", help="Linked task ID once routed")
-    p_in_tr.add_argument("--run-id", help="Linked Orca run ID")
-    p_in_tr.add_argument("--merge-into", help="Merge into canonical report ID (retains both sources and evidence)")
-    p_in_tr.add_argument("--blocker", help="Record blocker (keeps report open/blocked)")
-    p_in_tr.add_argument("--json", action="store_true")
-    p_in_tr.set_defaults(func=cmd_intake_triage)
-
-    p_in_cl = in_sub.add_parser("close", help="Close a report only after verified resolution")
-    p_in_cl.add_argument("report_id", help="Report ID (e.g., RPT-0001)")
-    p_in_cl.add_argument("--workspace", default=".", help="Workspace directory")
-    p_in_cl.add_argument("--evidence", required=True, help="Path to verification evidence file on disk")
-    p_in_cl.add_argument("--checks", required=True, help="Summary of passing verification checks")
-    p_in_cl.add_argument("--json", action="store_true")
-    p_in_cl.set_defaults(func=cmd_intake_close)
-
-    p_in_gh = in_sub.add_parser("sync-github", help="Read-only GitHub Issues connector into the local intake queue")
-    p_in_gh.add_argument("--workspace", default=".", help="Workspace directory")
-    p_in_gh.add_argument("--repo", required=True, help="GitHub owner/repo")
-    p_in_gh.add_argument("--project", help="Project ID to tag imported issues with")
-    p_in_gh.add_argument("--label", help="Optional issue label filter")
-    p_in_gh.add_argument("--limit", type=int, default=20)
-    p_in_gh.add_argument("--json", action="store_true")
-    p_in_gh.set_defaults(func=cmd_intake_sync_github)
-
-    p_run = sub.add_parser("run", help="Invoke Atlas in Orca with a natural-language request")
+    p_run = sub.add_parser("run", help="Invoke Atlas (Small runs in current session; Focused/Big launches Orca)")
     p_run.add_argument("request", help="Natural-language goal or instruction for Atlas")
     p_run.add_argument("--workspace", default=".", help="Target workspace directory")
-    p_run.add_argument("--worktree", help="Explicit Orca worktree selector (auto-resolved from registered Orca repos if omitted)")
+    p_run.add_argument("--worktree", help="Explicit Orca worktree selector")
     p_run.add_argument("--project", help="Explicit project ID to resume or target")
-    p_run.add_argument("--agent", default="claude", help="Orca agent ID (e.g. claude, codex, antigravity)")
-    p_run.add_argument("--workflow", default="auto", choices=["auto", "small", "big", "start", "resume", "execute", "coordinate", "review"])
-    p_run.add_argument("--mode", default="launch", choices=["launch", "worker"], help="launch = interactive Orca tab; worker = supervised Orca orchestration worker")
-    p_run.add_argument("--surface", choices=["chat", "terminal"], help="Preferred Orca launch surface")
-    p_run.add_argument("--focus", action="store_true", help="Focus the launched Orca tab")
+    p_run.add_argument("--agent", default="claude", help="Orca agent ID")
+    p_run.add_argument("--workflow", default="auto", choices=["auto", "small", "focused", "big", "start", "resume", "execute", "coordinate", "review"])
+    p_run.add_argument("--mode", default="launch", choices=["launch", "worker"])
+    p_run.add_argument("--surface", choices=["chat", "terminal"])
+    p_run.add_argument("--focus", action="store_true")
     p_run.add_argument("--run-id", help="Existing Orca run ID (for --mode worker)")
     p_run.add_argument("--title", help="Task title (for --mode worker)")
-    p_run.add_argument("--keep-open", action="store_true", help="Keep worker open after completion")
-    p_run.add_argument("--dry-run", action="store_true", help="Print resolved Atlas prompt without launching Orca")
+    p_run.add_argument("--keep-open", action="store_true")
+    p_run.add_argument("--dry-run", action="store_true", help="Print resolved Atlas prompt without launching")
+    p_run.add_argument("--json", action="store_true")
     p_run.set_defaults(func=cmd_invoke)
 
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
         parser.print_help()
         return 0
-    return args.func(args)
+    try:
+        return args.func(args)
+    except MissingBinaryError as err:
+        print(f"ERROR: Required binary '{err}' not found on PATH.", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

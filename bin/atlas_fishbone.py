@@ -4,9 +4,10 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
+
+from atlas_io import atomic_write_text, file_lock
 
 BOARD = "FISHBONE.json"
 OUTCOME_EVIDENCE = "verification/evidence/FISHBONE-OUTCOME.md"
@@ -168,6 +169,104 @@ def inspect(project):
         "jobs": list(rows.values()),
         "next": next((ident for ident in jobs if rows[ident]["status"] in {"READY", "STALE"}), None),
         "complete": all(row["status"] == "VERIFIED" for row in rows.values()),
+        "dag": compute_dag_metrics(jobs, order),
+    }
+
+
+def compute_dag_metrics(jobs, order):
+    """Compute critical path length, parallelism width, and straight-chain warning (§4.1)."""
+    depths = {}
+    for ident in order:
+        needs = jobs[ident].get("needs") or {}
+        depths[ident] = 1 + max((depths[n] for n in needs), default=0)
+    levels = {}
+    for ident, depth in depths.items():
+        levels.setdefault(depth, []).append(ident)
+    critical_path = max(depths.values(), default=0)
+    max_width = max((len(ids) for ids in levels.values()), default=0)
+    parallel_jobs = sum(len(ids) for ids in levels.values() if len(ids) > 1)
+    warnings = []
+    if len(jobs) >= 3 and max_width == 1:
+        warnings.append(
+            f"Board is a straight chain of {len(jobs)} jobs (critical path={critical_path}, max parallelism=1); consider widening."
+        )
+    return {
+        "critical_path_length": critical_path,
+        "max_parallelism": max_width,
+        "parallel_jobs": parallel_jobs,
+        "warnings": warnings,
+    }
+
+
+def lint_plan(project, kit_root=None):
+    """Enforce v5 §4.1 job size limits, DAG acyclicity, exclusive outputs, and bot tool compatibility."""
+    errors = []
+    warnings = []
+    try:
+        data, jobs, criteria, order = load_plan(project)
+    except ValueError as err:
+        return {"valid": False, "errors": [str(err)], "warnings": [], "dag": None}
+
+    dag = compute_dag_metrics(jobs, order)
+    warnings.extend(dag["warnings"])
+
+    bot_profiles = {}
+    bot_supports_tool = None
+    if kit_root is not None:
+        try:
+            import atlas_bots as bots_mod
+            bot_profiles = bots_mod.load_all_bots(Path(kit_root))
+            bot_supports_tool = bots_mod.bot_supports_tool
+        except Exception:
+            bot_profiles = {}
+
+    bones = {}
+    for ident, job in jobs.items():
+        title = str(job.get("title") or "")
+        if re.search(r"\band\b", title, re.IGNORECASE):
+            errors.append(f"{ident}: title contains 'and' — split into 1 verifiable outcome per job")
+        if len(job.get("outputs") or []) > 3:
+            errors.append(f"{ident}: has {len(job['outputs'])} outputs (max 3)")
+        inputs = job.get("inputs") or []
+        if not isinstance(inputs, list):
+            errors.append(f"{ident}: inputs must be a list")
+        elif len(inputs) > 5:
+            errors.append(f"{ident}: has {len(inputs)} inputs (max 5)")
+        if len(job.get("ac") or []) > 2:
+            errors.append(f"{ident}: maps {len(job['ac'])} AC IDs (max 2)")
+        check_str = str(job.get("check") or "").strip()
+        if "\n" in check_str:
+            errors.append(f"{ident}: check must be a single command or named inspection")
+        est = job.get("est_minutes")
+        if est is not None:
+            if not isinstance(est, (int, float)) or est > 30:
+                errors.append(f"{ident}: est_minutes={est} exceeds 30 min — split the job")
+        bone = job.get("bone")
+        if bone:
+            bones.setdefault(str(bone), []).append(ident)
+        owner_key = str(job.get("owner") or "").strip().lower()
+        if bot_profiles:
+            if owner_key not in bot_profiles:
+                errors.append(f"{ident}: unknown bot owner '{job.get('owner')}' (must match a bots/*.yaml profile)")
+            else:
+                prof = bot_profiles[owner_key]
+                for req_tool in job.get("tools_needed") or []:
+                    if bot_supports_tool and not bot_supports_tool(prof, str(req_tool)):
+                        errors.append(
+                            f"{ident}: bot '{owner_key}' lacks required tool '{req_tool}' — re-cut by tool boundary"
+                        )
+
+    for bone_name, bone_jobs in bones.items():
+        if len(bone_jobs) > 5:
+            errors.append(
+                f"Bone '{bone_name}' has {len(bone_jobs)} jobs (max 5) — extract to FISHBONE-{bone_name}.json"
+            )
+
+    return {
+        "valid": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "dag": dag,
     }
 
 
@@ -215,30 +314,22 @@ def outcome_proof(project, state, package_digest):
 
 
 def write_receipt(receipt, proof, evidence_key):
-    if receipt.is_file():
-        try:
-            previous = json.loads(receipt.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            previous = None
-        previous_files = previous.get("files") if isinstance(previous, dict) else None
-        if (
-            isinstance(previous_files, dict)
-            and previous != proof
-            and previous_files.get(evidence_key) == proof["files"][evidence_key]
-        ):
-            raise ValueError(f"Replay the check and refresh {evidence_key} before recording this receipt")
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    with file_lock(receipt):
+        if receipt.is_file():
+            try:
+                previous = json.loads(receipt.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                previous = None
+            previous_files = previous.get("files") if isinstance(previous, dict) else None
+            if (
+                isinstance(previous_files, dict)
+                and previous != proof
+                and previous_files.get(evidence_key) == proof["files"][evidence_key]
+            ):
+                raise ValueError(f"Replay the check and refresh {evidence_key} before recording this receipt")
 
-    receipt.parent.mkdir(exist_ok=True)
-    temp = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=receipt.parent, delete=False) as file:
-            temp = Path(file.name)
-            json.dump(proof, file, indent=2, sort_keys=True)
-            file.write("\n")
-        os.replace(temp, receipt)
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
+        atomic_write_text(receipt, json.dumps(proof, indent=2, sort_keys=True) + "\n")
 
 
 def finish(project, state, package_digest):

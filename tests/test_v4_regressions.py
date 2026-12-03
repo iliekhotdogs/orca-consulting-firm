@@ -14,6 +14,7 @@ Covers:
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -298,8 +299,14 @@ class TestV4DurableIntake(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.ws = Path(self.tmp.name)
+        self._prev_intake = os.environ.get("ATLAS_INTAKE_ENABLED")
+        os.environ["ATLAS_INTAKE_ENABLED"] = "1"
 
     def tearDown(self):
+        if self._prev_intake is None:
+            os.environ.pop("ATLAS_INTAKE_ENABLED", None)
+        else:
+            os.environ["ATLAS_INTAKE_ENABLED"] = self._prev_intake
         self.tmp.cleanup()
 
     def test_dedup_separate_defects_restart_and_verified_closure(self):
@@ -379,8 +386,14 @@ class TestV4CIGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.ws = Path(self.tmp.name)
+        self._prev_intake = os.environ.get("ATLAS_INTAKE_ENABLED")
+        os.environ["ATLAS_INTAKE_ENABLED"] = "1"
 
     def tearDown(self):
+        if self._prev_intake is None:
+            os.environ.pop("ATLAS_INTAKE_ENABLED", None)
+        else:
+            os.environ["ATLAS_INTAKE_ENABLED"] = self._prev_intake
         self.tmp.cleanup()
 
     def _write_ci(self, candidate: str, checks: list) -> Path:

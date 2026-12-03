@@ -13,7 +13,7 @@
 
 ---
 
-## 1. Complete Bound Package Manifest (`bin/atlas digest FINAL_DELIVERABLE --base-dir <project-dir>`)
+## 1. Complete Bound Package Manifest (`shasum -a 256 FINAL_DELIVERABLE/*`)
 *(Approval applies strictly to this complete manifest. Any added, removed, or modified file—or any newer non-APPROVED review for this package—fails `bin/atlas verify-approval`.)*
 
 | SHA-256 Digest | Artifact Path (relative to project dir) |
