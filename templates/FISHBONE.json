@@ -1,0 +1,42 @@
+{
+  "outcome": "A reviewer can reproduce the pitch ranking from a sample input and read the result.",
+  "outcome_check": "Run the final workflow with the sample input. Compare the ordered scores and review the exported table.",
+  "jobs": [
+    {
+      "id": "FB-01",
+      "title": "Agree on scoring and tie-break rules",
+      "owner": "Atlas",
+      "needs": {},
+      "ac": ["AC-01"],
+      "outputs": ["artifacts/scoring-rules.md"],
+      "check": "Check that the recorded decision defines a deterministic tie-break and matches the user's decision."
+    },
+    {
+      "id": "FB-02",
+      "title": "Produce the ranked sample result",
+      "owner": "Forge",
+      "needs": {"FB-01": "Use the accepted scoring and tie-break rules."},
+      "ac": ["AC-01"],
+      "outputs": ["artifacts/ranked-sample.csv"],
+      "check": "Compare the sorted output with the fixture, including a tie."
+    },
+    {
+      "id": "FB-03",
+      "title": "Write the reviewer's walkthrough",
+      "owner": "Quill",
+      "needs": {},
+      "ac": ["AC-02"],
+      "outputs": ["artifacts/reviewer-guide.md"],
+      "check": "Follow the walkthrough against the sample inputs and confirm each prerequisite is named."
+    },
+    {
+      "id": "FB-04",
+      "title": "Assemble and verify the reviewer package",
+      "owner": "Helm",
+      "needs": {"FB-02": "Include the ranked sample.", "FB-03": "Include the walkthrough."},
+      "ac": ["AC-01", "AC-02"],
+      "outputs": ["FINAL_DELIVERABLE/pitch-ranking.md"],
+      "check": "Open the package from a clean folder and confirm the walkthrough and rankings agree."
+    }
+  ]
+}

@@ -1,0 +1,262 @@
+"""Validate a Big project's plan and derive readiness from on-disk evidence."""
+
+import hashlib
+import json
+import os
+import re
+import tempfile
+from graphlib import CycleError, TopologicalSorter
+from pathlib import Path
+
+BOARD = "FISHBONE.json"
+OUTCOME_EVIDENCE = "verification/evidence/FISHBONE-OUTCOME.md"
+MODE_LINE = "- **Execution Plan:** `FISHBONE.json`"
+
+
+def enabled(project):
+    board = project / BOARD
+    brief = project / "BRIEF.md"
+    return board.exists() or board.is_symlink() or (
+        brief.is_file() and MODE_LINE in brief.read_text(encoding="utf-8", errors="replace").splitlines()
+    )
+
+
+def require_text(value, field):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be non-empty text")
+
+
+def local_path(project, value):
+    require_text(value, "File path")
+    path = Path(value)
+    if not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != value:
+        raise ValueError(f"Expected a project-relative file path: {value}")
+    target = project / path
+    if target.resolve() != target:
+        raise ValueError(f"Use a direct project-local file path: {value}")
+    return target
+
+
+def load_plan(project):
+    board = local_path(project, BOARD)
+    if not board.is_file():
+        raise ValueError(f"Create {BOARD} from templates/{BOARD} before starting Big work")
+
+    data = json.loads(board.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{BOARD} must contain a JSON object")
+    require_text(data.get("outcome"), "Project outcome")
+    require_text(data.get("outcome_check"), "Project outcome check")
+
+    brief = (project / "BRIEF.md").read_text(encoding="utf-8")
+    section = re.search(r"^## 3\. Definition of Done[^\n]*\n(.*?)(?=^## |\Z)", brief, re.M | re.S)
+    criteria = dict(re.findall(r"^- \[[ xX]\] `?(AC-\d{2,}):`?\s+([^\n]+)", section[1], re.M)) if section else {}
+    if not criteria:
+        raise ValueError("Record AC IDs and criteria in BRIEF.md §3 before validating the plan")
+
+    if not isinstance(data.get("jobs"), list) or not data["jobs"]:
+        raise ValueError("Plan at least one job")
+    jobs = {}
+    outputs = {}
+    covered = set()
+    for job in data["jobs"]:
+        if not isinstance(job, dict):
+            raise ValueError("Each job must be a JSON object")
+        ident = job.get("id")
+        if not isinstance(ident, str) or not re.fullmatch(r"FB-[0-9]{2,}", ident) or ident in jobs:
+            raise ValueError(f"Invalid or duplicate job ID: {ident}")
+        jobs[ident] = job
+        for field in ("title", "owner", "check"):
+            require_text(job.get(field), f"{ident} {field}")
+        if not isinstance(job.get("needs"), dict):
+            raise ValueError(f"{ident} needs must map prerequisite IDs to what this job uses")
+        for need, reason in job["needs"].items():
+            require_text(reason, f"{ident} dependency on {need}")
+        if "waiting_on" in job:
+            require_text(job["waiting_on"], f"{ident} waiting_on")
+
+        ids = job.get("ac")
+        if not isinstance(ids, list) or not ids or any(not isinstance(ac, str) or ac not in criteria for ac in ids):
+            raise ValueError(f"{ident} needs one or more AC IDs from BRIEF.md §3")
+        covered.update(ids)
+
+        paths = job.get("outputs")
+        if not isinstance(paths, list) or not paths:
+            raise ValueError(f"{ident} needs at least one expected output file")
+        for value in paths:
+            path = local_path(project, value)
+            if path.relative_to(project).parts[0] not in {"artifacts", "FINAL_DELIVERABLE"}:
+                raise ValueError(f"{ident} output must be under artifacts/ or FINAL_DELIVERABLE/: {value}")
+            if path in outputs or any(path in other.parents or other in path.parents for other in outputs):
+                raise ValueError(f"Overlapping output ownership at {value}")
+            outputs[path] = ident
+
+    missing = criteria.keys() - covered
+    if missing:
+        raise ValueError(f"Unmapped acceptance criteria: {', '.join(sorted(missing))}")
+    for ident, job in jobs.items():
+        unknown = job["needs"].keys() - jobs.keys()
+        if unknown:
+            raise ValueError(f"{ident} references unknown jobs: {', '.join(sorted(unknown))}")
+    try:
+        order = tuple(TopologicalSorter({ident: job["needs"] for ident, job in jobs.items()}).static_order())
+    except CycleError as error:
+        raise ValueError(f"Circular job dependencies: {' → '.join(error.args[1])}") from error
+    return data, jobs, criteria, order
+
+
+def read_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        chunk = file.read(65536)
+        if not chunk:
+            raise ValueError(f"Empty file: {path}")
+        while chunk:
+            digest.update(chunk)
+            chunk = file.read(65536)
+    return digest.hexdigest()
+
+
+def handoff_path(ident):
+    return f"handoffs/HANDOFF-{ident}.md"
+
+
+def evidence_path(ident):
+    return f"verification/evidence/{ident}.md"
+
+
+def receipt_path(project, ident):
+    return local_path(project, f".atlas-fishbone/{ident}.json")
+
+
+def fingerprint(project, job, criteria, rows):
+    paths = job["outputs"] + [handoff_path(job["id"]), evidence_path(job["id"])]
+    return {
+        "job": job,
+        "criteria": {ac: criteria[ac] for ac in job["ac"]},
+        "prerequisites": {need: rows[need]["proof"] for need in job["needs"]},
+        "files": {path: read_digest(local_path(project, path)) for path in paths},
+    }
+
+
+def inspect(project):
+    data, jobs, criteria, order = load_plan(project)
+    rows = {}
+    for ident in order:
+        job = jobs[ident]
+        row = dict(job, status="READY", reason="Prerequisites verified")
+        rows[ident] = row
+        pending = [need for need in job["needs"] if rows[need]["status"] != "VERIFIED"]
+        if job.get("waiting_on") or pending:
+            row.update(status="BLOCKED", reason="; ".join(filter(None, (
+                job.get("waiting_on"), f"Waiting for {', '.join(pending)}" if pending else "",
+            ))))
+            continue
+        try:
+            receipt = receipt_path(project, ident)
+            if receipt.exists():
+                proof = fingerprint(project, job, criteria, rows)
+                if json.loads(receipt.read_text(encoding="utf-8")) != proof:
+                    raise ValueError("Job, acceptance criteria, prerequisites, or evidence changed")
+                digest = hashlib.sha256(json.dumps(proof, sort_keys=True).encode("utf-8")).hexdigest()
+                row.update(status="VERIFIED", reason=evidence_path(ident), proof=digest)
+        except (OSError, ValueError) as error:
+            row.update(status="STALE", reason=str(error))
+    return {
+        "outcome": data["outcome"],
+        "outcome_check": data["outcome_check"],
+        "jobs": list(rows.values()),
+        "next": next((ident for ident in jobs if rows[ident]["status"] in {"READY", "STALE"}), None),
+        "complete": all(row["status"] == "VERIFIED" for row in rows.values()),
+    }
+
+
+def record_verification(project, ident, verify_handoff):
+    state = inspect(project)
+    rows = {job["id"]: job for job in state["jobs"]}
+    if ident not in rows:
+        raise ValueError(f"Unknown job: {ident}")
+    if rows[ident]["status"] == "BLOCKED":
+        raise ValueError(rows[ident]["reason"])
+    _, jobs, criteria, _ = load_plan(project)
+    job = jobs[ident]
+    handoff = local_path(project, handoff_path(ident))
+    proof = fingerprint(project, job, criteria, rows)
+    handoff_text = handoff.read_text(encoding="utf-8")
+    match = re.search(r"^-\s*\*\*Workstream / Task ID:\*\*\s*`?([\w-]+)`?\s*$", handoff_text, re.M)
+    if not match or match[1] != ident:
+        raise ValueError(f"Handoff must identify job {ident} exactly")
+    result = verify_handoff(project, handoff)
+    if not result["verified"]:
+        raise ValueError("; ".join(result["issues"]))
+    if {item["path"] for item in result["checked_outputs"]} != set(job["outputs"]):
+        raise ValueError(f"Handoff for {ident} includes outputs outside the plan")
+    verify_evidence(project, evidence_path(ident))
+    write_receipt(receipt_path(project, ident), proof, evidence_path(ident))
+
+
+def verify_evidence(project, relative_path):
+    evidence = local_path(project, relative_path).read_text(encoding="utf-8")
+    if [value.strip() for value in re.findall(r"^Result:[ \t]*([^\n]+)", evidence, re.M)] != ["PASS"]:
+        raise ValueError(f"{relative_path} must record a single 'Result: PASS' after verification")
+    for field in ("Check", "Observed"):
+        if not re.search(rf"^{field}:[ \t]*[^ \t\n][^\n]*$", evidence, re.M):
+            raise ValueError(f"{relative_path} must record '{field}: …'")
+
+
+def outcome_proof(project, state, package_digest):
+    return {
+        "outcome": state["outcome"],
+        "check": state["outcome_check"],
+        "jobs": {job["id"]: job["proof"] for job in state["jobs"]},
+        "package": package_digest,
+        "files": {OUTCOME_EVIDENCE: read_digest(local_path(project, OUTCOME_EVIDENCE))},
+    }
+
+
+def write_receipt(receipt, proof, evidence_key):
+    if receipt.is_file():
+        try:
+            previous = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = None
+        previous_files = previous.get("files") if isinstance(previous, dict) else None
+        if (
+            isinstance(previous_files, dict)
+            and previous != proof
+            and previous_files.get(evidence_key) == proof["files"][evidence_key]
+        ):
+            raise ValueError(f"Replay the check and refresh {evidence_key} before recording this receipt")
+
+    receipt.parent.mkdir(exist_ok=True)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=receipt.parent, delete=False) as file:
+            temp = Path(file.name)
+            json.dump(proof, file, indent=2, sort_keys=True)
+            file.write("\n")
+        os.replace(temp, receipt)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+
+
+def finish(project, state, package_digest):
+    if not state["complete"]:
+        raise ValueError("Close all Fishbone jobs before recording the outcome check")
+    verify_evidence(project, OUTCOME_EVIDENCE)
+    proof = outcome_proof(project, state, package_digest)
+    write_receipt(receipt_path(project, "outcome"), proof, OUTCOME_EVIDENCE)
+
+
+def outcome_receipt(project, state, package_digest):
+    if not state["complete"]:
+        raise ValueError("The Fishbone plan has unverified jobs")
+    receipt = receipt_path(project, "outcome")
+    try:
+        data = receipt.read_bytes()
+        if json.loads(data) == outcome_proof(project, state, package_digest):
+            return hashlib.sha256(data).hexdigest()
+    except (FileNotFoundError, ValueError):
+        pass
+    raise ValueError("Replay the project outcome check and run atlas fishbone finish before Gauge review")

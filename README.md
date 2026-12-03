@@ -38,6 +38,12 @@ atlas status --workspace /path/to/workspace --reconcile
 atlas reconcile <project-dir> --json
 atlas verify-handoff <project-dir> handoffs/HANDOFF-01-forge.md --json
 
+# Big-project plan, dispatch check, and evidence-backed job closure
+atlas fishbone show <project-dir>
+atlas fishbone ready <project-dir> FB-01
+atlas fishbone close <project-dir> FB-01
+atlas fishbone finish <project-dir>
+
 # Enforceable package-scoped delivery approval & candidate-bound CI gate
 atlas digest FINAL_DELIVERABLE --base-dir <project-dir> --json
 atlas verify-approval <project-dir> --package FINAL_DELIVERABLE --json
@@ -54,7 +60,19 @@ atlas intake sync-github --workspace <ws> --repo owner/repo --project <id>   # r
 
 ### 4. Run Deterministic Regression Tests
 ```bash
-python3 -m unittest tests/test_v4_regressions.py -v
+python3 -m unittest discover -s tests -v
+```
+
+### Big projects use a Fishbone plan
+
+After discovery, Atlas breaks the project into jobs that each produce something verifiable. Each job says what it delivers, what it needs, who owns it, and which acceptance criteria it satisfies. The board shows which job can start next and why the rest are blocked. See the [runbook](docs/fishbone.md) and [example plan](templates/FISHBONE.json).
+
+```mermaid
+flowchart LR
+    Rules["FB-01 · Set scoring rules"] --> Ranking["FB-02 · Rank sample"]
+    Guide["FB-03 · Write walkthrough"] --> Package["FB-04 · Assemble package"]
+    Ranking --> Package
+    Package --> Proof["Replay outcome check → Gauge review"]
 ```
 
 ### Optional Hydrogen Subagents

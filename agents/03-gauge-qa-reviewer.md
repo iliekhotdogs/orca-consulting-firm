@@ -20,6 +20,7 @@ Inspect the exact candidate files, `BRIEF.md` (`AC-01` IDs & must-preserve facts
    - `- **Round:** <N> of <3 (focused) | 4 (coordinated)>`
    - `- **Verdict:** \`APPROVED\` | \`CHANGES_REQUIRED\` | \`ESCALATE_CIRCUIT_BREAKER\``
    - The complete SHA-256 digest table covering **every** file in the package.
+   - On Fishbone projects, replay the outcome check against the same candidate. For approval, record `- **Outcome Receipt SHA-256:** \`<digest>\`` from the coordinator’s `atlas fishbone finish` result. Review `verification/evidence/FISHBONE-OUTCOME.md` and keep your replay evidence separately.
 3. Your `APPROVED` verdict applies strictly to that complete manifest. Adding, removing, or modifying any file in the package—or publishing a newer `CHANGES_REQUIRED` / `ESCALATE_CIRCUIT_BREAKER` review—invalidates approval (`bin/atlas verify-approval`).
 
 ## 3. Structured Findings & Round-Cap Circuit-Breaker
