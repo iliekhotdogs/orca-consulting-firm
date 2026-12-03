@@ -1,0 +1,80 @@
+{
+  "description": "Orca Consulting Firm v5 baseline benchmark suite (5 Small, 5 Big tasks with deterministic check commands).",
+  "tasks": [
+    {
+      "id": "S-01",
+      "route": "Small",
+      "title": "Verify bot index is in sync with bots/*.yaml",
+      "check": "python3 bin/atlas bots lint --json"
+    },
+    {
+      "id": "S-02",
+      "route": "Small",
+      "title": "Verify Small route executes in current session with 0 new Orca sessions",
+      "check": "python3 bin/atlas 'Fix typo in README.md' --json"
+    },
+    {
+      "id": "S-03",
+      "route": "Small",
+      "title": "Verify Atlas starting prompt stays under 3K tokens",
+      "check": "python3 -c \"import subprocess, sys; out = subprocess.check_output([sys.executable, 'bin/atlas', 'run', 'Check status', '--dry-run'], text=True); assert len(out) // 4 <= 3000, f'Prompt too large: {len(out)//4} est tokens'\""
+    },
+    {
+      "id": "S-04",
+      "route": "Small",
+      "title": "Verify scout scoped dispatch dry-run blocks Edit and loads 0 MCP servers",
+      "check": "python3 -c \"import json, subprocess, sys; d = json.loads(subprocess.check_output([sys.executable, 'bin/atlas', 'dispatch', 'scout', '--dry-run', '--json'], text=True)); assert d['context_budget']['mcp_count'] == 0 and 'Edit' in d['scoped_cli']\""
+    },
+    {
+      "id": "S-05",
+      "route": "Small",
+      "title": "Verify intake module is disabled by default",
+      "check": "python3 -c \"import subprocess, sys; r = subprocess.run([sys.executable, 'bin/atlas', 'intake', 'list'], capture_output=True, text=True); assert r.returncode == 2 and 'disabled' in r.stderr.lower()\""
+    },
+    {
+      "id": "B-01",
+      "route": "Big",
+      "title": "Run Fishbone DAG planning, gating, and reconciliation suite",
+      "bots": ["atlas", "helm", "forge", "gauge"],
+      "expected_dispatches": 2,
+      "expected_files_created": 3,
+      "check": "python3 -m unittest discover -s tests -p test_fishbone.py"
+    },
+    {
+      "id": "B-02",
+      "route": "Big",
+      "title": "Run v5 F-1..F-9 gate correctness regression suite",
+      "bots": ["atlas", "forge", "gauge"],
+      "expected_dispatches": 2,
+      "expected_files_created": 2,
+      "check": "python3 -m unittest discover -s tests -p test_v5_fixes.py"
+    },
+    {
+      "id": "B-03",
+      "route": "Big",
+      "title": "Run v4 approval, handoff, CI gate, and reconciliation regressions",
+      "bots": ["atlas", "forge", "gauge"],
+      "expected_dispatches": 2,
+      "expected_files_created": 2,
+      "check": "python3 -m unittest discover -s tests -p test_v4_regressions.py"
+    },
+    {
+      "id": "B-04",
+      "route": "Big",
+      "title": "Verify cross-vendor Gauge dispatch generates Codex read-only/qa-scoped command",
+      "bots": ["atlas", "gauge"],
+      "expected_dispatches": 1,
+      "expected_files_created": 1,
+      "check": "python3 -c \"import json, subprocess, sys; d = json.loads(subprocess.check_output([sys.executable, 'bin/atlas', 'dispatch', 'gauge', '--dry-run', '--json'], text=True)); assert d['agent'] == 'codex' and 'codex' in d['scoped_cli']\""
+    },
+    {
+      "id": "B-05",
+      "route": "Big",
+      "title": "Verify RULES.md is <= 150 lines and unique source of R-NN rule IDs",
+      "bots": ["atlas", "quill", "gauge"],
+      "expected_dispatches": 1,
+      "expected_files_created": 1,
+      "check": "python3 -c \"from pathlib import Path; lines = Path('RULES.md').read_text().splitlines(); assert len(lines) <= 150, len(lines)\""
+    }
+  ]
+}

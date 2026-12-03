@@ -13,7 +13,7 @@ Atlas and Helm check this log before starting or coordinating work. Helm (or Atl
 
 ### CL-002 — Explicit Delivery Owner Required in Every Brief
 - **Incident:** Pilot test deliberately omitted the delivery owner; Gauge caught the omission and verified the correction.
-- **Fix:** Every `BRIEF.md` and `WORKSTREAMS.md` row MUST name an explicit single owner for each open task and deliverable.
+- **Fix:** Every `BRIEF.md` and `FISHBONE.json` job MUST name an explicit single owner for each open task and deliverable.
 - **Enforced by:** `Atlas` (at start/update), `Helm` (during coordination), & `Gauge` (at QA).
 
 ### CL-003 — Scale Atlas Execution vs. Delegation Proportionally (Updated in v3)

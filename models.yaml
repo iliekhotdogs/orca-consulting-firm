@@ -1,0 +1,23 @@
+# Tier-to-model mapping for Orca Consulting Firm v5.
+# Update a tier here in one line instead of editing every bot profile.
+
+tiers:
+  fast:
+    claude: haiku
+    codex: gpt-5.1-codex-mini
+    gemini: gemini-2.5-flash
+  balanced:
+    claude: sonnet
+    codex: gpt-5.3-codex
+    gemini: gemini-2.5-pro
+  deep:
+    claude: opus
+    codex: gpt-5.3-codex
+    gemini: gemini-2.5-pro
+  review-xvendor:
+    claude: sonnet
+    codex: gpt-5.3-codex
+    gemini: gemini-2.5-pro
+
+# Configured MCP servers (empty by default; default-deny in bots/*.yaml).
+mcp_servers: {}

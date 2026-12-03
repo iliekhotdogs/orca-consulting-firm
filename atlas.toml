@@ -1,0 +1,17 @@
+# Orca Consulting Firm v5 configuration.
+
+[budgets]
+# Maximum files created per route (exceeding prints a warning and logs in metrics).
+small_max_files = 0
+focused_max_files = 3
+big_max_files_per_job = 4
+big_max_files_per_project = 3
+max_parallel_jobs = 4
+
+[intake]
+# Optional intake queue and GitHub sync (off by default in v5).
+enabled = false
+
+[metrics]
+# Relative to workspace root.
+path = ".atlas/metrics.jsonl"
