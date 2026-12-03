@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -13,10 +14,10 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 ATLAS_BIN = str(KIT_ROOT / "bin" / "atlas")
 
 
-def run_atlas(args, *, env=None):
+def run_atlas(args, *, env=None, atlas_bin=ATLAS_BIN):
     merged_env = os.environ.copy() if env is None else dict(env)
     return subprocess.run(
-        [sys.executable, ATLAS_BIN] + args,
+        [sys.executable, str(atlas_bin)] + args,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -118,6 +119,57 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         ])
         self.assertEqual(r_bad.returncode, 2)
         self.assertIn("not mapped", r_bad.stderr)
+
+    def test_dispatch_delivers_exact_handoff_bytes_to_worker_start(self):
+        kit = self.root / "kit"
+        shutil.copytree(KIT_ROOT / "bin", kit / "bin", ignore=shutil.ignore_patterns("__pycache__"))
+        for filename in ("atlas.toml", "models.yaml"):
+            shutil.copyfile(KIT_ROOT / filename, kit / filename)
+        (kit / "bots").mkdir()
+        # Dispatch uses a spec file for agents without a scoped terminal launch.
+        (kit / "bots" / "forge.yaml").write_text(
+            "name: forge\nagent: gemini\nmodel: balanced\nprompt: |\n  Read the handoff.\n",
+            encoding="utf-8",
+        )
+
+        workspace = self.root / "workspace"
+        handoff = workspace / "handoffs" / "HANDOFF-01-forge.md"
+        handoff.parent.mkdir(parents=True)
+        body = b"The estimates are $250 and $500.\n\nThe limits are $100 and $600.\n"
+        handoff.write_bytes(body)
+
+        fake_orca = self.root / "orca"
+        fake_orca.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "with Path(__file__).with_name('calls.jsonl').open('a', encoding='utf-8') as log:\n"
+            "    log.write(json.dumps(args) + '\\n')\n"
+            "if args[:2] != ['orchestration', 'worker-start'] or args.count('--spec-file') != 1:\n"
+            "    sys.exit('expected worker-start with one --spec-file')\n"
+            "spec = Path(args[args.index('--spec-file') + 1])\n"
+            "Path(__file__).with_name('received-spec.md').write_bytes(spec.read_bytes())\n"
+            "print(json.dumps({'ok': True, 'result': {'dispatchId': 'ctx_test'}}))\n",
+            encoding="utf-8",
+        )
+        fake_orca.chmod(fake_orca.stat().st_mode | stat.S_IXUSR)
+
+        result = run_atlas([
+            "dispatch", "forge", "--workspace", str(workspace), "--job", "FB-01",
+            "--worktree", f"path:{workspace}", "--input", str(handoff),
+        ], env={**os.environ, "ORCA_CLI_COMMAND": str(fake_orca)}, atlas_bin=kit / "bin" / "atlas")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = (self.root / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(calls), 1)
+        argv = json.loads(calls[0])
+        self.assertEqual(argv[:2], ["orchestration", "worker-start"])
+        self.assertEqual([arg for arg in argv if arg in {"--task", "--spec", "--spec-file"}], ["--spec-file"])
+        self.assertEqual(
+            (self.root / "received-spec.md").read_bytes(),
+            b"Read the handoff.\n\n\n--- INPUT: HANDOFF-01-forge.md ---\n" + body + b"\n",
+        )
 
     def test_worktree_conflict_warning_strict_block_and_release_clear(self):
         ws = self.root / "ws-wt"
