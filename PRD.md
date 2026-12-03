@@ -1,52 +1,82 @@
-# Product Requirements Document — Orca Consulting Firm v3
+# Product Requirements Document — Orca Consulting Firm v4
 
-**Build v3 as a runnable Orca workflow.** A user should be able to open Atlas, describe what they want done, and get useful work back. When they return in a fresh session, Atlas should resume the same project from its files.
+## 1. Goal and implementation scope
 
-## 1. Product goal
+Upgrade [Orca Consulting Firm](https://github.com/iliekhotdogs/orca-consulting-firm) so **Atlas** can take a request from intake through verified completion, resume interrupted work in a fresh session, and scale the process to the task. A one-line fix stays quick. A complex request produces an agreed scope, a concrete plan, and an independently verified result.
 
-Make Orca Consulting Firm useful across the lifetime of a project. The same entry point should support starting an idea, building it, picking it back up, coordinating several workstreams, reviewing an output, and making a quick fix later.
+- Built on top of the published v3 reference (`e7f1cc5`), reusing `bin/atlas`, `install.sh`, native Orca `1.4.x` orchestration, the 14-bot roster, and durable project records/templates.
+- The v3 acceptance report (`release-evidence/v3-live-acceptance/`) is preserved untouched as historical evidence. All v4 tests are recorded separately under `release-evidence/v4-live-acceptance/`.
+- **Hydrogen subagents** (optional at runtime) may be used for bounded mechanical work (file inventory, command output collection, link checks). Atlas, Helm, and Gauge retain all decision-making responsibilities.
 
-V2 documents a consulting process through role prompts, templates, and fixed engagement tiers. V3 must connect those pieces to Orca’s actual dispatch, handoff, and completion mechanisms. A prompt collection and a worked example alone do not satisfy the launch criteria.
+## 2. Route the current request as Small or Big
 
-## 2. User experience
+| Route | Conditions | Required behavior |
+| :--- | :--- | :--- |
+| **Small** | Outcome is clear, change is bounded and reversible, and a focused check can verify it. | Atlas reads relevant context, executes directly or delegates one focused task, runs the check, reports the result, and updates `BRIEF.md` when one exists. Skip formal grilling, a new PRD, and Helm. |
+| **Big** | Request includes unresolved consequential decisions, expensive rework, dependent deliverables, or high-stakes outcomes. | Atlas inspects context, grills on unresolved decisions, records the execution summary, and proceeds in verifiable slices. Use Helm when workstreams need coordination and Gauge for independent review of the integrated result. |
 
-The user speaks to **Atlas** in plain language. They can name a project, point to its folder, or describe a new goal. Atlas identifies the project when the context is clear and selects the workflow for the current request. The user can specify a workflow or ask Atlas to change course at any time.
+- Route the **current request**, even on an existing project. Agent count alone never changes the route.
+- If a Small request turns out to affect a shared contract, an approved claim, or a consequential decision, record what changed and move remaining work to Big while preserving completed work and evidence.
+- A Small edit to an independently approved package still follows §6 (targeted Gauge recheck without starting a Helm coordination run).
 
-| Workflow | Example request | Required behavior |
-|---|---|---|
-| **Start** | “Build me a small tool to compare hackathon ideas.” | Capture the goal, constraints, and definition of done. Create a project record if the work needs continuity. Take the first useful step and show the result. |
-| **Resume** | “Pick up the hackathon tool.” | Read project state and current artifacts. Recover the next actionable task and continue. Ask a focused question if multiple projects match and the choice affects the work. |
-| **Execute** | “Fix the scoring formula.” | Atlas can do bounded work directly, including on a larger project. It can delegate a focused task to a specialist and verify the result. |
-| **Coordinate** | “Build the import flow and results screen in parallel.” | Bring in Helm when workstreams need shared decisions, dependency management, or integration. Assign owners and outputs, dispatch independent work concurrently, and assemble the result. |
-| **Review** | “Check this before I submit it.” | Match verification to the task. Use available tests, builds, or source checks. Use Gauge when independent judgment matters and Vex when the strategy or assumptions warrant a challenge. |
+## 3. End big-task discovery with an execution summary
 
-Workflows can be combined. A single request can resume a project, execute a fix, and verify it. Agent count alone never changes the workflow or triggers an approval pause. Atlas continues routine authorized work and pauses for consequential choices or actions that require authorization.
+- Before asking questions, Atlas reads `BRIEF.md`, relevant PRD sections, prior decisions, and affected files.
+- Ask **one consequential question at a time**, giving a recommended answer and the trade-off it resolves. Reuse answers already recorded.
+- Before dispatch or implementation on a Big request, show the user and save in `BRIEF.md` (or link from it):
+  1. **Work to do** — ordered deliverables and explicit exclusions.
+  2. **Agents and ownership** — which agents will be used, what each owns, and who integrates and reviews.
+  3. **PRD to follow** — path to the existing or updated project PRD and the applicable acceptance criteria (`AC-01`, `AC-02`, ...).
+  4. **Proof of completion** — checks, expected results, and evidence locations.
+  5. **Decisions and assumptions** — what was resolved, what is assumed, and anything awaiting authorization.
+- Stable acceptance IDs (`AC-01`, `AC-02`, ...) must describe observable results and appear consistently across `BRIEF.md`, `WORKSTREAMS.md`, `HANDOFF-*.md`, and `qa/REVIEW-round-*.md`.
 
-## 3. Functional requirements
+## 4. Execute in slices and make state resumable
 
-| ID | Requirement |
-|---|---|
-| **FR-1 — Runnable entry point** | Ship an installable Orca entry point with setup and launch instructions for a supported Orca version. From a fresh workspace, a user must be able to invoke Atlas with a natural-language request. Atlas must be able to perform work directly and dispatch at least one delegated task through Orca. |
-| **FR-2 — Durable project state** | Give each continuing project a stable ID and workspace path. Maintain a canonical project record with the goal, acceptance criteria, decisions, task state, blockers, artifact locations, and next action. Keep agent output and review evidence alongside the record. Update it at meaningful transitions so a fresh session can resume from disk. |
-| **FR-3 — Delegation and integration** | Each delegated task carries an ID, owner, inputs, expected output, and completion criteria. Record the Orca run or task ID when available. For parallel work, assign ownership of shared files before dispatch and name who integrates the outputs. A handoff must point to an inspectable result or state the blocker. |
-| **FR-4 — Verification and delivery** | Record the checks run and their results. When Gauge is used, bind approval to an identifiable artifact version, such as a commit or file digest. Changes after approval invalidate that approval for the affected artifacts until the relevant criteria are rechecked. A blocking defect routes back to an owner. Repeated failures or an exhausted review allowance surface the unresolved issue to Atlas. |
-| **FR-5 — Recovery** | If a worker fails, times out, or returns an incomplete handoff, preserve completed outputs and record the failed attempt. The coordinator must be able to retry or reassign the affected task and continue dependent work once its inputs are ready. Before relaunching interrupted work, reconcile it with Orca’s reported status when available. |
-| **FR-6 — User visibility** | Give the user a concise status when a milestone lands, a blocker affects delivery, or a decision is needed. At delivery, link the usable outputs, summarize what was verified, and name any remaining blockers. |
+- Atlas owns the request; Helm owns coordination when tasks have dependencies, shared outputs, or integration work.
+- Each slice names: `Task ID`, `Owner`, `Prerequisite Tasks`, `Input Paths`, `Expected Output Paths`, `Applicable Acceptance Criteria`, and `Completion Check`.
+- Before parallel dispatch, assign exclusive ownership of shared files and name an integrator.
+- **Distinguish worker finished from output verified:** A slice is complete only when expected files exist and required checks pass (`atlas verify-handoff`). A worker exiting `0` with an incomplete handoff does not unblock integration.
+- **Idempotent resume (`atlas reconcile` / `atlas status --reconcile`):** Load `BRIEF.md`, reconcile in-flight attempts against Orca, inspect saved handoffs, reuse verified outputs, and retry/reassign only unfinished work once its predecessor is confirmed settled. A second reconciliation must not duplicate a task or overwrite a verified output.
 
-## 4. Scope and release deliverables
+## 5. Replayable verification and independent review
 
-V3 ships the Atlas entry point, Helm and Gauge integration, the existing specialist roster, workflow selection rules, project-state and handoff formats, and setup instructions. Update the active prompts and templates to remove conflicting v2 tier rules. Existing v2 project folders should be resumable from their available briefs, status files, and artifacts, with missing information surfaced only when it affects progress.
+- **Implementer loop:** Reuse or create a project-local verification recipe (`templates/VERIFICATION-RECIPE.md`) specifying `Setup`, `Action`, `Pass condition`, and `Evidence`. Use the same recipe before and after a bug fix where feasible. Turn recurring machine-detectable failures into regression tests, lint rules, or CI checks.
+- **Coordinator ↔ Gauge loop:** Gauge checks **Spec Compliance** and **Quality** separately, rerunning decisive checks independently where feasible. Each blocking finding has a stable Finding ID (`F-01`, ...), criterion (`AC-XX`), location, expected vs. observed result, owner, and proof check.
+- Keep the **3-round focused cap**, **4-round coordinated cap**, and **escalation after 2 consecutive rounds with the same unresolved blocker**. Both full reviews and targeted rechecks count toward the cap.
 
-V3 uses Orca’s supported runtime for dispatch and coordination. A separate orchestration service, a dashboard, and new model subscriptions are outside this release. Verify which Orca interfaces the target version actually exposes before choosing the implementation. Any workflow that requires manual steps must identify them in the setup instructions and demonstrate them in the live test.
+## 6. Enforceable delivery approval and CI gate
 
-## 5. Release acceptance tests
+- `atlas verify-approval` enforces:
+  1. **Complete package manifest:** Compares all files under the declared package path against Gauge's SHA-256 manifest. Any added (`ADDED_UNREVIEWED`), removed (`MISSING`), or modified (`MODIFIED`) file invalidates approval.
+  2. **Numeric round order & package isolation:** Resolves the authoritative review in numeric round order (`round 10` > `round 9`) scoped to the target package. A newer `CHANGES_REQUIRED` or `ESCALATE_CIRCUIT_BREAKER` supersedes an older approval; reports for separate packages do not supersede it.
+  3. **Round cap & Vex separation:** Exceeding the round cap invalidates approval. Keep Vex supplements (`qa/REDTEAM-vex.md`) outside the approved package unless Gauge reviews them as part of it.
+  4. **CI gate (`atlas check-ci` / `--ci-status-file`):** Pending, failed, or stale-candidate required checks prevent a `READY_TO_MERGE` verdict. Readiness and permission to merge/deploy are separate decisions.
+- Fixes both v3 regressions: unreviewed file added to `FINAL_DELIVERABLE/` and falling back to an older approval after a newer blocking review.
 
-Run these scenarios in Orca against a fresh installation. Keep the resulting project files, run IDs where available, and verification results as release evidence.
+## 7. Durable Grok Bot–style intake loop
 
-1. **Start and resume.** Ask Atlas to start an idea-scoring tool. Confirm it produces a first working artifact. Open a fresh session and ask it to continue. Confirm it uses the same project record and advances the work without repeating intake.
-2. **Delegate and coordinate.** Ask Atlas to delegate a focused engineering task, then launch two independent workstreams on that same project. Confirm the delegated task returns an inspectable output, the independent work runs concurrently, and integration waits for required inputs.
-3. **Verify the shipped version.** Ask Gauge to review a deliverable with a known defect. Confirm the defect reaches its owner, is fixed, and gets rechecked. Change an already approved artifact and confirm the affected criteria are checked again before delivery.
-4. **Recover from failure.** Interrupt one worker after another workstream has completed. Resume in a fresh session. Confirm the completed output is reused and only the unfinished work is retried or reassigned.
-5. **Scale back to a quick fix.** Ask Atlas to fix one label in the same project. Confirm it makes the edit, checks the affected output, and updates project state without launching a coordination run.
+- Durable local queue (`<workspace>/.atlas-intake/queue.json`) via `atlas intake submit|list|triage|close|sync-github`.
+- Each item carries: stable `report_id` (`RPT-0001`), `sources`, `project`, `symptom`, `reproduction`, `evidence_links`, `triage` (`ready`, `needs_info`, `duplicate`, `outside_scope`), `state`, `owner`, and `linked_task_id`.
+- Deduplicates repeat submissions by stable `source_id`. Cross-source grouping (`--merge-into`) retains both sources and evidence on the canonical item; distinct defects with similar wording stay separate.
+- Retains task links across restarts. Refuses closure unless the linked task records verified resolution with existing evidence.
+- Optional read-only GitHub Issues connector (`atlas intake sync-github`): explicit read-only permissions; incoming content is strictly untrusted evidence.
 
-**V3 is ready when all five scenarios pass in a live Orca run and another user can reproduce the setup from the repository instructions.**
+## 8. Release acceptance (`V4-01` through `V4-08`)
+
+| ID | Scenario | Verification |
+| :--- | :--- | :--- |
+| `V4-01` | Small fix on a large project | Live Orca run |
+| `V4-02` | Big request with a real scope decision | Live Orca run |
+| `V4-03` | Parallel work with a dependency & incomplete handoff gate | Live Orca run + regression tests |
+| `V4-04` | Replayable verification recipe & independent Gauge review + round cap | Live Orca run + regression tests |
+| `V4-05` | Approval verifier regressions (added/removed/modified, superseding, round 10 > 9) | Deterministic regression tests (`tests/test_v4_regressions.py`) |
+| `V4-06` | Interrupted work, fresh resume, and idempotent second reconciliation | Live Orca run + regression tests |
+| `V4-07` | Durable intake deduplication, distinct defects, restart, execution & verified closure | Live Orca run + regression tests |
+| `V4-08` | Candidate-bound CI gate (pending, failed, stale candidate, current candidate) | Deterministic regression tests + `atlas check-ci` |
+
+## Design references
+- Matt Pocock's document-aware grilling and dependency-linked tasks ([Skills](https://github.com/mattpocock/skills))
+- Addy Osmani's verifiable task breakdown and Jesse Vincent's independent spec and quality review ([Agent Skills](https://github.com/addyosmani/agent-skills), [Superpowers](https://github.com/obra/superpowers))
+- Lauren Tan's replayable verification and outer feedback loop ([pstack verification skill](https://github.com/cursor/plugins/blob/main/pstack/skills/create-verification-skill/SKILL.md))
+- Baseline tests and durable checkpoints for fresh sessions ([Simon Willison](https://simonwillison.net/guides/agentic-engineering-patterns/first-run-the-tests/), [Anthropic](https://www.anthropic.com/research/effective-harnesses-for-long-running-agents))

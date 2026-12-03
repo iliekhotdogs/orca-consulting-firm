@@ -2,8 +2,9 @@
 
 - **Reviewer:** Gauge
 - **Coordinator:** `<Helm / Atlas>`
-- **Orca Task / Dispatch ID:** `<task_... / disp_...>`
-- **Review Scope:** `Full Review` | `Targeted Recheck (post-approval substantive edit)`
+- **Orca Task / Dispatch ID:** `<task_... / ctx_...>`
+- **Package:** `FINAL_DELIVERABLE`
+- **Review Scope:** `Full Review` | `Targeted Recheck (post-approval edit)`
 - **Deliverable Version:** `<v1.0 / v1.1>`
 - **Prior Approved Version (if Targeted Recheck):** `<None / v1.0 (qa/REVIEW-round-1.md)>`
 - **Round:** `<N> of <3 (focused) | 4 (coordinated)>`
@@ -11,35 +12,34 @@
 
 ---
 
-## 1. Bound Artifact Digests (`bin/atlas digest`)
-*(Approval applies strictly to these exact SHA-256 digests. Run `bin/atlas verify-approval <project-dir>` before delivery to confirm zero post-approval drift.)*
+## 1. Complete Bound Package Manifest (`bin/atlas digest FINAL_DELIVERABLE --base-dir <project-dir>`)
+*(Approval applies strictly to this complete manifest. Any added, removed, or modified file—or any newer non-APPROVED review for this package—fails `bin/atlas verify-approval`.)*
 
 | SHA-256 Digest | Artifact Path (relative to project dir) |
 | :--- | :--- |
 | `<64-char sha256>` | `FINAL_DELIVERABLE/<file>` |
 
-## 2. Acceptance Criteria Audit (Against `BRIEF.md`)
-*(In a Targeted Recheck, mark unaffected criteria as `CARRIED_FROM_vX.Y` and re-verify every affected criterion.)*
+## 2. Spec Compliance Audit (Against `BRIEF.md` & `AC-XX` Criteria)
+*(In a Targeted Recheck, mark unaffected criteria as `CARRIED_FROM_vX.Y` only when their inputs are unchanged.)*
 
-| Criterion | Status | Evidence / File Path / Command Result |
-| :--- | :--- | :--- |
-| `AC-1` | `PASS` / `FAIL` / `CARRIED_FROM_vX.Y` | `<file#section or test output>` |
-| `AC-2` | `PASS` / `FAIL` / `CARRIED_FROM_vX.Y` | `<file#section or test output>` |
+| Criterion | Status | Check / Recipe Rerun | Evidence / File Path / Observed Result |
+| :--- | :--- | :--- | :--- |
+| `AC-01` | `PASS` / `FAIL` / `CARRIED_FROM_vX.Y` | `<cmd or reason not rerun>` | `<file#section or exact output>` |
+| `AC-02` | `PASS` / `FAIL` / `CARRIED_FROM_vX.Y` | `<cmd or reason not rerun>` | `<file#section or exact output>` |
 
-## 3. Must-Preserve Facts & Numbers Audit
-| Fact / Figure (from `BRIEF.md` & `HANDOFF`s) | Preserved Verbatim? | Location Checked |
-| :--- | :--- | :--- |
-| `<e.g., $125,000 capex>` | `YES` / `NO` | `FINAL_DELIVERABLE/<file>` |
+## 3. Quality Audit (Assessed Separately From Spec Compliance)
+- **Correctness & Edge Cases:** `<Assessment>`
+- **Maintainability & Clarity:** `<Assessment>`
+- **Must-Preserve Facts & Numbers:** `<Verified verbatim / discrepancies>`
 
-## 4. Defects to Fix (If `CHANGES_REQUIRED`)
-1. **[BLOCKER]** `FINAL_DELIVERABLE/<file>` (Section/Line X) — **Owner:** `<Bot>`
-   - **Expected:** `<requirement>`
-   - **Actual:** `<what is wrong or missing>`
-   - **Fix Required:** `<exact change>`
+## 4. Findings (If `CHANGES_REQUIRED` or `ESCALATE_CIRCUIT_BREAKER`)
+| Finding ID | Severity | Criterion | File / Location | Expected vs Observed | Owner | Proof Check |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `F-01` | `BLOCKER` | `AC-01` | `FINAL_DELIVERABLE/<file>:L12` | Expected X, observed Y | `<Bot>` | `<Exact command/recipe>` |
 
 ## 5. Prompt to Coordinator
 *(If `CHANGES_REQUIRED`:)*
-> **@Helm (or @Atlas):** Round `<N>` (`<Deliverable Version>`) found `<X>` BLOCKER defect(s). Please route each item to its listed owner, verify the fix, and re-submit for Round `<N+1>` review.
+> **@Helm (or @Atlas):** Round `<N>` (`<Deliverable Version>`) found `<X>` BLOCKER finding(s). Route each finding to its owner, verify with the listed proof check, and resubmit for Round `<N+1>` (cap: `<3|4>`).
 
 *(If `APPROVED`:)*
-> **@Helm (or @Atlas):** All scoped acceptance criteria and preserved numbers are verified for **`<Deliverable Version>`** (digests bound above). **APPROVED** for this exact version. Any subsequent modification invalidates this approval (`atlas verify-approval`) and requires a targeted recheck before delivery.
+> **@Helm (or @Atlas):** All scoped `AC-XX` criteria and quality checks passed for **`<Deliverable Version>`** (`FINAL_DELIVERABLE`). **APPROVED** strictly for the complete manifest above. Run `bin/atlas verify-approval <project-dir> --package FINAL_DELIVERABLE` immediately before delivery.

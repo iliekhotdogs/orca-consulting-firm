@@ -1,0 +1,17 @@
+{
+  "handoff": "/Users/wesleypang/Documents/gemini/consulting-firm/release-evidence/v4-live-acceptance/projects/2026-12-02-pitch-ranker/handoffs/HANDOFF-incomplete-probe.md",
+  "declared_status": "COMPLETE",
+  "verified": false,
+  "status": "INCOMPLETE",
+  "checked_outputs": [
+    {
+      "path": "artifacts/nonexistent_file.py",
+      "exists": false,
+      "size": 0
+    }
+  ],
+  "issues": [
+    "Missing expected output file: artifacts/nonexistent_file.py",
+    "Verification section is empty or contains placeholder/pending markers"
+  ]
+}

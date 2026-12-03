@@ -1,0 +1,5 @@
+[
+  {"name": "AlphaBot", "impact": 8, "feasibility": 8, "novelty": 6},
+  {"name": "BetaVision", "impact": 10, "feasibility": 4, "novelty": 7},
+  {"name": "GammaSync", "impact": 6, "feasibility": 8, "novelty": 6}
+]

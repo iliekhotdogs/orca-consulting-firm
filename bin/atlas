@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
-"""Orca Consulting Firm v3 — Runnable Atlas Entry Point & State Helper.
+"""Orca Consulting Firm v4 — Runnable Atlas Entry Point & State Helper.
 
 Thin, zero-dependency CLI wrapper over Orca's native `orca agent launch` and
 `orca orchestration` interfaces (verified on Orca 1.4.284).
+
+v4 capabilities:
+- Small vs Big request routing & durable project records (BRIEF.md)
+- Enforceable package-scoped SHA-256 approval verification (numeric round order,
+  full manifest diff detecting added/removed/modified files, blocking verdict
+  superseding older approvals, round-cap enforcement)
+- Candidate-bound CI gate (`atlas check-ci` / `verify-approval --ci-status-file`)
+- Slice handoff verification (`atlas verify-handoff`) distinguishing worker-finished
+  from output-verified
+- Idempotent Orca reconciliation (`atlas reconcile` / `atlas status --reconcile`)
+- Durable Grok Bot–style intake queue (`atlas intake submit|list|triage|close|sync-github`)
 """
 
 import argparse
@@ -14,10 +25,14 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def utc_now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
 
 
 def resolve_orca_bin() -> str:
@@ -48,21 +63,44 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def collect_digests(targets: list, base_dir: Path) -> dict:
-    digests = {}
+def normalize_rel_path(path_str: str) -> str:
+    p = path_str.strip().strip("`").replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.rstrip("/")
+
+
+def collect_digests(targets: list, base_dir: Path) -> Dict[str, str]:
+    digests: Dict[str, str] = {}
+    base_resolved = base_dir.resolve()
     for t in targets:
         p = Path(t)
         if not p.is_absolute():
-            p = (base_dir / p).resolve()
+            p = (base_resolved / p).resolve()
         if p.is_dir():
             for child in sorted(p.rglob("*")):
-                if child.is_file() and ".git" not in child.parts:
-                    rel = str(child.relative_to(base_dir)) if str(child).startswith(str(base_dir)) else str(child)
+                if child.is_file() and ".git" not in child.parts and child.name != ".DS_Store":
+                    rel = (
+                        child.relative_to(base_resolved).as_posix()
+                        if str(child).startswith(str(base_resolved))
+                        else str(child)
+                    )
                     digests[rel] = sha256_file(child)
         elif p.is_file():
-            rel = str(p.relative_to(base_dir)) if str(p).startswith(str(base_dir)) else str(p)
+            rel = (
+                p.relative_to(base_resolved).as_posix()
+                if str(p).startswith(str(base_resolved))
+                else str(p)
+            )
             digests[rel] = sha256_file(p)
     return digests
+
+
+def compute_manifest_digest(digests: Dict[str, str]) -> str:
+    h = hashlib.sha256()
+    for rel in sorted(digests.keys()):
+        h.update(f"{digests[rel]}  {rel}\n".encode("utf-8"))
+    return h.hexdigest()
 
 
 def slugify(text: str) -> str:
@@ -98,19 +136,22 @@ def parse_project_summary(project_dir: Path) -> dict:
 
     project_id = extract_field(text, "Project ID") or project_dir.name
     name = extract_field(text, "Project") or project_dir.name
-    mode = extract_field(text, "Current Workflow Mode") or ("Legacy v2" if "Tier" in text else "Unknown")
+    route = extract_field(text, "Active Route") or extract_field(text, "Current Workflow Mode") or (
+        "Legacy v2" if "Tier" in text else "Unknown"
+    )
     run_id = extract_field(text, "Orca Run ID")
+    prd_path = extract_field(text, "PRD") or "None"
     next_action = extract_field(text, "Next Useful Action")
     if not next_action and status_text:
-        m = re.search(r"## Active Workstreams[\s\S]*?\|\s*([^|]+)\s*\|\s*$", status_text, re.MULTILINE)
         next_action = "(legacy v2 STATUS.md present — read STATUS.md and BRIEF.md)"
     qa_status = extract_field(text, "Latest QA Approval") or "None"
     return {
         "id": project_id,
         "name": name,
         "path": str(project_dir),
-        "mode": mode,
+        "mode": route,
         "run_id": run_id,
+        "prd": prd_path,
         "qa_status": qa_status,
         "next_action": next_action or "(inspect BRIEF.md)",
         "is_legacy_v2": bool("Tier" in text and "Project ID" not in text),
@@ -156,12 +197,14 @@ def cmd_init(args) -> int:
         return 0
 
     constraints = args.constraints or "Local-first; no external/destructive actions without explicit user approval"
+    route = args.route or "Small"
+    prd_link = args.prd or "None (Small route — no separate PRD required)"
     ac_lines = []
     if args.ac:
         for idx, item in enumerate(args.ac, 1):
-            ac_lines.append(f"- [ ] `AC-{idx}:` {item}")
+            ac_lines.append(f"- [ ] `AC-{idx:02d}:` {item}")
     else:
-        ac_lines.append("- [ ] `AC-1:` Deliver verified output meeting the stated goal")
+        ac_lines.append("- [ ] `AC-01:` Deliver verified output meeting the stated goal")
 
     content = f"""# Project Record (`BRIEF.md`)
 
@@ -172,7 +215,9 @@ def cmd_init(args) -> int:
 - **Workspace Path:** `{project_dir}`
 - **Owner / Entry Point:** Atlas
 - **Active Coordinator:** `Atlas`
+- **Active Route:** `{route}`
 - **Current Workflow Mode:** `Direct (Atlas)`
+- **PRD:** `{prd_link}`
 - **Orca Run ID:** `None`
 - **Latest QA Approval:** `None`
 - **External / Destructive Actions Permitted:** `None without explicit user approval`
@@ -188,20 +233,28 @@ def cmd_init(args) -> int:
 ## 3. Definition of Done (Acceptance Criteria)
 {chr(10).join(ac_lines)}
 
-## 4. Decisions Log
+## 4. Execution Summary (Required for Big Requests)
+*(Populate before dispatch on Big requests; omit or keep brief on Small requests.)*
+- **Work to do:** Pending scoping (or bounded Small task)
+- **Agents and ownership:** `Atlas` (owner)
+- **PRD to follow:** `{prd_link}` (`AC-01`)
+- **Proof of completion:** Focused verification check recorded in Section 6
+- **Decisions and assumptions:** See Decisions Log below
+
+## 5. Decisions Log
 | Date | Decision | Rationale / Owner |
 | :--- | :--- | :--- |
-| {date_prefix} | Initialized project record `{project_id}` | Atlas |
+| {date_prefix} | Initialized project record `{project_id}` (Route: `{route}`) | Atlas |
 
-## 5. Task State & Orca Tracking
-| Task ID | Orca Task / Dispatch ID | Owner | Inputs | Expected Output | Shared Files / Integrator | Status | Evidence / Blocker |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `T-1` | `direct` | `Atlas` | `BRIEF.md` | First useful artifact | None / `Atlas` | `IN_PROGRESS` | Pending first step |
+## 6. Task State & Orca Tracking
+| Task ID | Orca Task / Dispatch ID | Owner | Prerequisites | Inputs | Expected Output | AC IDs | Shared Files / Integrator | Check | Status | Evidence / Blocker |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `T-1` | `direct` | `Atlas` | None | `BRIEF.md` | First useful artifact | `AC-01` | None / `Atlas` | Focused check | `IN_PROGRESS` | Pending first step |
 
-## 6. Artifact Locations & Verification Evidence
+## 7. Artifact Locations & Verification Evidence
 - `BRIEF.md` — Canonical project record
 
-## 7. Current Status & Next Action
+## 8. Current Status & Next Action
 - **Current Status:** Project initialized; ready for first useful step.
 - **Blockers:** None
 - **Next Useful Action:** `Atlas` to produce the first useful artifact or dispatch a specialist per the user's request.
@@ -225,9 +278,275 @@ def cmd_projects(args) -> int:
         return 0
     for p in projects:
         legacy = " [legacy v2]" if p["is_legacy_v2"] else ""
-        print(f"- {p['id']}{legacy} | mode={p['mode']} | qa={p['qa_status']}")
+        print(f"- {p['id']}{legacy} | route/mode={p['mode']} | qa={p['qa_status']}")
         print(f"  path: {p['path']}")
         print(f"  next: {p['next_action']}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Slice Handoff Verification (§4: worker finished != output verified)
+# ---------------------------------------------------------------------------
+
+def verify_handoff_file(project_dir: Path, handoff_path: Path, expected_outputs: Optional[List[str]] = None) -> dict:
+    issues: List[str] = []
+    if not handoff_path.exists():
+        return {
+            "handoff": str(handoff_path),
+            "verified": False,
+            "status": "MISSING_HANDOFF",
+            "issues": [f"Handoff file not found: {handoff_path}"],
+            "checked_outputs": [],
+        }
+
+    txt = handoff_path.read_text(encoding="utf-8", errors="replace")
+
+    # 1. Status must be COMPLETE
+    m_status = re.search(r"-\s*\*\*Status:\*\*\s*`?([A-Za-z0-9_-]+)`?", txt)
+    declared_status = m_status.group(1).upper() if m_status else "MISSING"
+    if declared_status != "COMPLETE":
+        issues.append(f"Handoff status is '{declared_status}' (must be COMPLETE)")
+
+    # 2. Extract declared output paths from Section 1 (Output Files Produced)
+    declared_outputs: List[str] = []
+    sec1 = re.search(r"##\s*1\.\s*Output Files Produced([\s\S]*?)(?=\n##\s|\Z)", txt)
+    if sec1:
+        for line in sec1.group(1).splitlines():
+            m_path = re.search(r"^\s*[-*]\s*`([^`]+)`", line)
+            if m_path:
+                cand = normalize_rel_path(m_path.group(1))
+                if cand and not cand.startswith("<"):
+                    declared_outputs.append(cand)
+
+    all_required = list(dict.fromkeys((expected_outputs or []) + declared_outputs))
+    if not all_required:
+        issues.append("No expected or declared output files listed in handoff")
+
+    checked_outputs = []
+    for rel in all_required:
+        fp = (project_dir / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
+        if not fp.exists():
+            issues.append(f"Missing expected output file: {rel}")
+            checked_outputs.append({"path": rel, "exists": False, "size": 0})
+        elif fp.is_file() and fp.stat().st_size == 0:
+            issues.append(f"Expected output file is empty (0 bytes): {rel}")
+            checked_outputs.append({"path": rel, "exists": True, "size": 0})
+        else:
+            size = fp.stat().st_size if fp.is_file() else -1
+            checked_outputs.append({"path": rel, "exists": True, "size": size})
+
+    # 3. Verification section must record non-placeholder passing check evidence
+    sec_ver = re.search(r"##\s*3\.\s*Verification Performed([\s\S]*?)(?=\n##\s|\Z)", txt)
+    if not sec_ver:
+        issues.append("Missing '## 3. Verification Performed' section in handoff")
+    else:
+        ver_body = sec_ver.group(1).strip()
+        # Strip comments/placeholders
+        ver_clean = re.sub(r"<!--[\s\S]*?-->", "", ver_body).strip()
+        if not ver_clean or re.search(r"<Tests run|TBD|TODO|PENDING|NOT RUN", ver_clean, re.IGNORECASE):
+            issues.append("Verification section is empty or contains placeholder/pending markers")
+        if re.search(r"\b(FAIL|FAILED|ERROR)\b", ver_clean) and not re.search(
+            r"\b(PASS|PASSED|OK|0 failed|fixed and passed)\b", ver_clean, re.IGNORECASE
+        ):
+            issues.append("Verification section reports failure without a passing re-check")
+
+    return {
+        "handoff": str(handoff_path),
+        "declared_status": declared_status,
+        "verified": len(issues) == 0,
+        "status": "VERIFIED" if len(issues) == 0 else "INCOMPLETE",
+        "checked_outputs": checked_outputs,
+        "issues": issues,
+    }
+
+
+def cmd_verify_handoff(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    hp = Path(args.handoff)
+    if not hp.is_absolute():
+        hp = (project_dir / hp).resolve()
+    res = verify_handoff_file(project_dir, hp, args.expect_output or [])
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        if res["verified"]:
+            print(f"VERIFIED: {hp.name} ({len(res['checked_outputs'])} output(s) exist and checks passed)")
+        else:
+            print(f"INCOMPLETE: {hp.name} cannot unblock downstream tasks:")
+            for iss in res["issues"]:
+                print(f"  - {iss}")
+    return 0 if res["verified"] else 2
+
+
+# ---------------------------------------------------------------------------
+# Idempotent Reconciliation (§4: reconcile without duplicate dispatch)
+# ---------------------------------------------------------------------------
+
+SETTLED_WORKER_STATES = {"completed", "succeeded", "stopped", "failed", "errored", "cancelled", "exited"}
+ACTIVE_WORKER_STATES = {"running", "starting", "queued", "in_progress", "active"}
+
+
+def reconcile_project(
+    project_dir: Path,
+    run_id: str,
+    orca_snapshot: Optional[dict] = None,
+    record_retry_task: Optional[str] = None,
+) -> dict:
+    """Reconcile saved handoffs + Orca task/worker state idempotently.
+
+    Persists `.atlas-reconcile-state.json` inside `project_dir` so repeated
+    reconciliations never recommend duplicate dispatches or overwrite verified outputs.
+    """
+    state_file = project_dir / ".atlas-reconcile-state.json"
+    prior_state = {}
+    if state_file.exists():
+        try:
+            prior_state = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            prior_state = {}
+
+    # Load Orca state (from snapshot if supplied for deterministic tests, else live Orca)
+    workers_raw = []
+    tasks_raw = []
+    orca_error = None
+    if orca_snapshot is not None:
+        workers_raw = orca_snapshot.get("workers", [])
+        tasks_raw = orca_snapshot.get("tasks", [])
+    elif run_id and run_id != "None":
+        orca = resolve_orca_bin()
+        wl = run_cmd([orca, "orchestration", "worker-list", "--environment", "local", "--run", run_id, "--json"])
+        tl = run_cmd([orca, "orchestration", "task-list", "--environment", "local", "--run", run_id, "--json"])
+        if wl.returncode == 0:
+            try:
+                wdata = json.loads(wl.stdout)
+                workers_raw = wdata.get("result", {}).get("workers", wdata.get("workers", []))
+            except Exception as e:
+                orca_error = f"worker-list parse error: {e}"
+        else:
+            orca_error = wl.stderr.strip() or wl.stdout.strip()
+        if tl.returncode == 0:
+            try:
+                tdata = json.loads(tl.stdout)
+                tasks_raw = tdata.get("result", {}).get("tasks", tdata.get("tasks", []))
+            except Exception as e:
+                orca_error = (orca_error or "") + f" task-list parse error: {e}"
+
+    # Inspect all saved handoffs in project_dir/handoffs/
+    verified_handoffs: Dict[str, dict] = {}
+    incomplete_handoffs: Dict[str, dict] = {}
+    handoffs_dir = project_dir / "handoffs"
+    if handoffs_dir.is_dir():
+        for hf in sorted(handoffs_dir.glob("HANDOFF-*.md")):
+            v = verify_handoff_file(project_dir, hf)
+            m_tid = re.search(r"-\s*\*\*Workstream / Task ID:\*\*\s*`?([^`\n]+)`?", hf.read_text(encoding="utf-8", errors="replace"))
+            tid = m_tid.group(1).strip() if m_tid else hf.stem
+            if v["verified"]:
+                verified_handoffs[tid] = v
+            else:
+                incomplete_handoffs[tid] = v
+
+    # Map workers by task_id
+    workers_by_task: Dict[str, List[dict]] = {}
+    for w in workers_raw:
+        tid = w.get("taskId") or w.get("task_id") or w.get("id") or "unknown"
+        workers_by_task.setdefault(tid, []).append(w)
+
+    prior_dispatched = set(prior_state.get("retry_dispatched_tasks", []))
+    if record_retry_task:
+        prior_dispatched.add(record_retry_task)
+
+    reconciled_tasks = []
+    actions_needed = []
+
+    for t in tasks_raw:
+        tid = t.get("taskId") or t.get("id") or "unknown"
+        title = t.get("title") or t.get("taskTitle") or tid
+        t_state = (t.get("state") or t.get("status") or "unknown").lower()
+        t_workers = workers_by_task.get(tid, [])
+        latest_worker = t_workers[-1] if t_workers else None
+        w_state = (latest_worker.get("state") or "unknown").lower() if latest_worker else "none"
+        w_liveness = (latest_worker.get("liveness") or "").lower() if latest_worker else ""
+        w_dispatch = latest_worker.get("dispatchId") or latest_worker.get("id") or "" if latest_worker else ""
+
+        # Check if handoff already verified by task ID or title substring
+        matched_verified = verified_handoffs.get(tid)
+        if not matched_verified:
+            for h_tid, hv in verified_handoffs.items():
+                if h_tid in title or title in h_tid:
+                    matched_verified = hv
+                    break
+
+        if matched_verified:
+            decision = "REUSE_VERIFIED_OUTPUT"
+            reason = f"Verified handoff exists ({Path(matched_verified['handoff']).name}); do not re-run."
+        elif w_state in ACTIVE_WORKER_STATES or w_liveness == "running":
+            decision = "WAIT_IN_FLIGHT"
+            reason = f"Worker {w_dispatch} is still active ({w_state}/{w_liveness})."
+        elif tid in prior_dispatched:
+            decision = "ALREADY_SCHEDULED_NO_DUPLICATE"
+            reason = f"Retry for {tid} was already recorded in reconciliation state; skipping duplicate dispatch."
+        elif w_state in SETTLED_WORKER_STATES or w_liveness == "exited" or t_state in {"failed", "stopped", "blocked"}:
+            if t_state == "completed" and not matched_verified:
+                decision = "NEEDS_VERIFICATION_OR_RETRY"
+                reason = "Worker exited completed, but no verified handoff found on disk."
+            else:
+                decision = "RETRY_ELIGIBLE"
+                reason = f"Previous attempt {w_dispatch} is confirmed settled ({w_state}/{w_liveness})."
+            actions_needed.append({"task_id": tid, "title": title, "action": decision, "retry_of": w_dispatch})
+        elif t_state == "pending":
+            decision = "PENDING_DEPS"
+            reason = "Waiting for prerequisite tasks and verified handoffs."
+        else:
+            decision = "UNCERTAIN_STATE"
+            reason = f"Could not confirm attempt settled (task={t_state}, worker={w_state}, liveness={w_liveness}); verify before dispatching."
+            actions_needed.append({"task_id": tid, "title": title, "action": decision, "retry_of": w_dispatch})
+
+        reconciled_tasks.append({
+            "task_id": tid,
+            "title": title,
+            "task_state": t_state,
+            "latest_dispatch_id": w_dispatch,
+            "worker_state": w_state,
+            "worker_liveness": w_liveness,
+            "decision": decision,
+            "reason": reason,
+        })
+
+    run_count = int(prior_state.get("reconcile_count", 0)) + 1
+    new_state = {
+        "updated_at": utc_now_iso(),
+        "run_id": run_id,
+        "reconcile_count": run_count,
+        "orca_error": orca_error,
+        "verified_handoffs": list(verified_handoffs.keys()),
+        "incomplete_handoffs": {k: v["issues"] for k, v in incomplete_handoffs.items()},
+        "retry_dispatched_tasks": sorted(prior_dispatched),
+        "tasks": reconciled_tasks,
+        "actions_needed": actions_needed,
+    }
+    state_file.write_text(json.dumps(new_state, indent=2) + "\n", encoding="utf-8")
+    return new_state
+
+
+def cmd_reconcile(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    summary = parse_project_summary(project_dir)
+    run_id = args.run_id or summary.get("run_id") or "None"
+    snapshot = None
+    if args.orca_json:
+        snapshot = json.loads(Path(args.orca_json).read_text(encoding="utf-8"))
+    res = reconcile_project(project_dir, run_id, orca_snapshot=snapshot, record_retry_task=args.mark_dispatched)
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"Reconciliation #{res['reconcile_count']} for {project_dir.name} (run={run_id}):")
+        print(f"  Verified handoffs:   {res['verified_handoffs'] or 'None'}")
+        if res["incomplete_handoffs"]:
+            print(f"  Incomplete handoffs: {list(res['incomplete_handoffs'].keys())}")
+        for t in res["tasks"]:
+            print(f"  - {t['task_id']} ({t['title']}): {t['decision']} — {t['reason']}")
+        if not res["actions_needed"]:
+            print("  Actions needed:      None (idempotent — no duplicate dispatch)")
     return 0
 
 
@@ -250,21 +569,16 @@ def cmd_status(args) -> int:
         return 1
 
     result = dict(target)
-    if args.reconcile and target["run_id"] and target["run_id"] != "None":
-        orca = resolve_orca_bin()
-        wl = run_cmd([orca, "orchestration", "worker-list", "--environment", "local", "--run", target["run_id"], "--json"])
-        tl = run_cmd([orca, "orchestration", "task-list", "--environment", "local", "--run", target["run_id"], "--json"])
-        result["orca_reconcile"] = {
-            "workers": json.loads(wl.stdout) if wl.returncode == 0 else wl.stderr.strip(),
-            "tasks": json.loads(tl.stdout) if tl.returncode == 0 else tl.stderr.strip(),
-        }
+    if args.reconcile:
+        result["orca_reconcile"] = reconcile_project(Path(target["path"]), target.get("run_id") or "None")
 
     if args.json:
         print(json.dumps(result, indent=2))
     else:
         print(f"Project:     {result['id']} ({result['name']})")
         print(f"Path:        {result['path']}")
-        print(f"Mode:        {result['mode']}")
+        print(f"Route/Mode:  {result['mode']}")
+        print(f"PRD:         {result['prd']}")
         print(f"Orca Run:    {result['run_id'] or 'None'}")
         print(f"QA Approval: {result['qa_status']}")
         print(f"Next Action: {result['next_action']}")
@@ -278,69 +592,612 @@ def cmd_digest(args) -> int:
     base_dir = Path(args.base_dir).resolve()
     digests = collect_digests(args.paths, base_dir)
     if args.json:
-        print(json.dumps(digests, indent=2))
+        print(json.dumps({
+            "digests": digests,
+            "manifest_sha256": compute_manifest_digest(digests),
+            "file_count": len(digests),
+        }, indent=2))
     else:
         for rel, h in digests.items():
             print(f"{h}  {rel}")
     return 0
 
 
-def cmd_verify_approval(args) -> int:
-    project_dir = Path(args.project_dir).resolve()
-    qa_dir = project_dir / "qa"
-    if not qa_dir.is_dir():
-        print("NO_QA_DIR: No qa/ directory found.")
-        return 2
-    reviews = sorted(qa_dir.glob("REVIEW-round-*.md"))
-    approved_review = None
-    for rev in reversed(reviews):
-        txt = rev.read_text(encoding="utf-8", errors="replace")
-        if re.search(r"\*\*Verdict:\*\*.*APPROVED", txt):
-            approved_review = (rev, txt)
-            break
-    if not approved_review:
-        print("NO_APPROVED_REVIEW: No Gauge APPROVED review found.")
-        return 2
+# ---------------------------------------------------------------------------
+# Enforceable Package-Scoped Approval Verification & CI Gate (§6)
+# ---------------------------------------------------------------------------
 
-    rev_path, txt = approved_review
-    recorded = {}
+def parse_review_report(rev_path: Path) -> dict:
+    txt = rev_path.read_text(encoding="utf-8", errors="replace")
+    m_round_fn = re.search(r"REVIEW-round-(\d+)\.md$", rev_path.name)
+    round_num = int(m_round_fn.group(1)) if m_round_fn else -1
+
+    # Extract Verdict
+    verdict = "UNKNOWN"
+    m_verdict = re.search(r"-\s*\*\*Verdict:\*\*\s*`?([A-Za-z0-9_ -]+)`?", txt)
+    if m_verdict:
+        raw_v = m_verdict.group(1).upper()
+        if "ESCALATE" in raw_v or "CIRCUIT_BREAKER" in raw_v:
+            verdict = "ESCALATE_CIRCUIT_BREAKER"
+        elif "CHANGES_REQUIRED" in raw_v:
+            verdict = "CHANGES_REQUIRED"
+        elif "APPROVED" in raw_v:
+            verdict = "APPROVED"
+        else:
+            verdict = raw_v.strip()
+
+    # Extract Round cap (e.g., `Round: 4 of 4` or `5 of 4`)
+    round_cap = None
+    m_cap = re.search(r"-\s*\*\*Round:\*\*\s*`?(\d+)\s+of\s+(\d+)", txt, re.IGNORECASE)
+    if m_cap:
+        round_cap = int(m_cap.group(2))
+
+    # Extract explicit Package identity if present
+    declared_package = None
+    m_pkg = re.search(r"-\s*\*\*Package(?:\s+Identity|\s+Path)?:\*\*\s*`?([^`\n]+)`?", txt, re.IGNORECASE)
+    if m_pkg:
+        declared_package = normalize_rel_path(m_pkg.group(1))
+
+    # Extract recorded SHA-256 digests
+    recorded: Dict[str, str] = {}
     for m in re.finditer(r"`([0-9a-f]{64})`\s*\|\s*`?([^|\n`]+)`?", txt):
-        recorded[m.group(2).strip()] = m.group(1).strip()
+        recorded[normalize_rel_path(m.group(2))] = m.group(1).strip().lower()
     if not recorded:
         for m in re.finditer(r"^([0-9a-f]{64})\s+(.+)$", txt, re.MULTILINE):
-            recorded[m.group(2).strip()] = m.group(1).strip()
+            recorded[normalize_rel_path(m.group(2))] = m.group(1).strip().lower()
 
+    # Infer package root for historical v3 reports without explicit Package field
+    inferred_package = declared_package
+    if not inferred_package and recorded:
+        top_dirs = {p.split("/")[0] for p in recorded.keys() if "/" in p}
+        if len(top_dirs) == 1:
+            inferred_package = next(iter(top_dirs))
+        elif "FINAL_DELIVERABLE" in top_dirs:
+            inferred_package = "FINAL_DELIVERABLE"
+        else:
+            inferred_package = "."
+
+    return {
+        "path": str(rev_path),
+        "name": rev_path.name,
+        "round": round_num,
+        "round_cap": round_cap,
+        "verdict": verdict,
+        "declared_package": declared_package,
+        "package": inferred_package or "FINAL_DELIVERABLE",
+        "recorded": recorded,
+    }
+
+
+def evaluate_ci_gate(ci_data: dict, expected_candidate: str) -> dict:
+    """Evaluate required CI checks against a specific candidate identity (SHA or manifest digest)."""
+    ci_candidate = (ci_data.get("candidate") or ci_data.get("commit_sha") or ci_data.get("manifest_sha256") or "").strip()
+    checks = ci_data.get("checks", [])
+
+    if not expected_candidate:
+        return {"passed": False, "status": "MISSING_CANDIDATE", "reason": "No current candidate identity provided."}
+    if not ci_candidate or ci_candidate != expected_candidate:
+        return {
+            "passed": False,
+            "status": "STALE_CI_CANDIDATE",
+            "reason": f"CI checks ran on candidate '{ci_candidate or 'unknown'}', which does not match current candidate '{expected_candidate}'.",
+            "ci_candidate": ci_candidate,
+            "expected_candidate": expected_candidate,
+        }
+
+    required_checks = [c for c in checks if c.get("required", True)]
+    if not required_checks:
+        return {"passed": False, "status": "NO_REQUIRED_CHECKS", "reason": "No required CI checks found for candidate."}
+
+    pending = []
+    failed = []
+    passed = []
+    for c in required_checks:
+        name = c.get("name", "unnamed")
+        status = (c.get("status") or "").lower()
+        conclusion = (c.get("conclusion") or "").lower()
+        if status in {"queued", "in_progress", "pending"} or conclusion in {"", "pending"}:
+            pending.append(name)
+        elif conclusion in {"success", "neutral", "skipped"}:
+            passed.append(name)
+        else:
+            failed.append({"name": name, "conclusion": conclusion or status})
+
+    if failed:
+        return {
+            "passed": False,
+            "status": "CI_FAILED",
+            "reason": f"{len(failed)} required CI check(s) failed.",
+            "failed": failed,
+            "pending": pending,
+            "passed_checks": passed,
+            "ci_candidate": ci_candidate,
+        }
+    if pending:
+        return {
+            "passed": False,
+            "status": "CI_PENDING",
+            "reason": f"{len(pending)} required CI check(s) still pending.",
+            "pending": pending,
+            "passed_checks": passed,
+            "ci_candidate": ci_candidate,
+        }
+    return {
+        "passed": True,
+        "status": "CI_PASSED",
+        "reason": f"All {len(passed)} required CI check(s) passed for candidate {ci_candidate[:12]}.",
+        "passed_checks": passed,
+        "ci_candidate": ci_candidate,
+    }
+
+
+def verify_approval(
+    project_dir: Path,
+    package: Optional[str] = None,
+    ci_status_file: Optional[Path] = None,
+    candidate_sha: Optional[str] = None,
+) -> Tuple[int, dict]:
+    qa_dir = project_dir / "qa"
+    if not qa_dir.is_dir():
+        return 2, {"valid": False, "code": "NO_QA_DIR", "message": "No qa/ directory found."}
+
+    # Numeric round ordering (fixes v3 lexicographic sort where round 10 < round 2)
+    review_files = []
+    for p in qa_dir.glob("REVIEW-round-*.md"):
+        m = re.search(r"REVIEW-round-(\d+)\.md$", p.name)
+        if m:
+            review_files.append((int(m.group(1)), p))
+    review_files.sort(key=lambda item: item[0])
+
+    if not review_files:
+        return 2, {"valid": False, "code": "NO_REVIEWS", "message": "No REVIEW-round-*.md reports found."}
+
+    parsed_all = [parse_review_report(p) for _, p in review_files]
+
+    # Resolve target package
+    target_package = normalize_rel_path(package) if package else None
+    if not target_package:
+        # Default to FINAL_DELIVERABLE if present on disk or referenced, else latest review's package
+        if (project_dir / "FINAL_DELIVERABLE").is_dir():
+            target_package = "FINAL_DELIVERABLE"
+        else:
+            target_package = parsed_all[-1]["package"]
+
+    # Filter to reviews belonging to target_package (reports for a separate package must not supersede it)
+    matching = [r for r in parsed_all if normalize_rel_path(r["package"]) == target_package]
+    if not matching:
+        return 2, {
+            "valid": False,
+            "code": "NO_PACKAGE_REVIEW",
+            "package": target_package,
+            "message": f"No QA reviews found for package '{target_package}'.",
+        }
+
+    # Authoritative review is the highest-numbered round for this package
+    latest = matching[-1]
+
+    # Check round cap
+    if latest["round_cap"] is not None and latest["round"] > latest["round_cap"]:
+        return 2, {
+            "valid": False,
+            "code": "ROUND_CAP_EXCEEDED",
+            "package": target_package,
+            "review": latest["path"],
+            "round": latest["round"],
+            "round_cap": latest["round_cap"],
+            "message": f"{latest['name']} exceeds review round cap ({latest['round']} > {latest['round_cap']}); escalation required.",
+        }
+
+    # Latest blocking or escalated verdict supersedes any older approval (fixes v3 Bug 2)
+    if latest["verdict"] != "APPROVED":
+        return 2, {
+            "valid": False,
+            "code": "SUPERSEDED_OR_NOT_APPROVED",
+            "package": target_package,
+            "review": latest["path"],
+            "round": latest["round"],
+            "verdict": latest["verdict"],
+            "message": f"Authoritative review {latest['name']} (round {latest['round']}) for '{target_package}' has verdict {latest['verdict']} (not APPROVED).",
+        }
+
+    recorded = latest["recorded"]
     if not recorded:
-        print(f"NO_DIGESTS_RECORDED: {rev_path.name} has no sha256 artifact digests.")
-        return 2
+        return 2, {
+            "valid": False,
+            "code": "NO_DIGESTS_RECORDED",
+            "package": target_package,
+            "review": latest["path"],
+            "message": f"{latest['name']} has no sha256 artifact digests.",
+        }
+
+    # Collect complete set of files currently on disk under target_package (fixes v3 Bug 1)
+    pkg_dir = (project_dir / target_package).resolve() if target_package != "." else project_dir.resolve()
+    actual_digests: Dict[str, str] = {}
+    if pkg_dir.is_dir():
+        actual_digests = collect_digests([str(pkg_dir)], project_dir)
+    elif pkg_dir.is_file():
+        actual_digests = collect_digests([str(pkg_dir)], project_dir)
 
     mismatches = []
-    for rel, expected_hash in recorded.items():
-        fp = project_dir / rel
+    # 1. Missing or modified files from manifest
+    for rel, expected_hash in sorted(recorded.items()):
+        fp = (project_dir / rel).resolve()
         if not fp.exists():
             mismatches.append({"file": rel, "reason": "MISSING"})
         else:
             actual_hash = sha256_file(fp)
             if actual_hash != expected_hash:
-                mismatches.append({"file": rel, "reason": "MODIFIED", "expected": expected_hash[:12], "actual": actual_hash[:12]})
+                mismatches.append({
+                    "file": rel,
+                    "reason": "MODIFIED",
+                    "expected": expected_hash[:12],
+                    "actual": actual_hash[:12],
+                })
+
+    # 2. Added unreviewed files inside target_package not in manifest
+    if target_package != ".":
+        for rel, actual_hash in sorted(actual_digests.items()):
+            if rel not in recorded:
+                mismatches.append({
+                    "file": rel,
+                    "reason": "ADDED_UNREVIEWED",
+                    "actual": actual_hash[:12],
+                })
+
+    manifest_sha = compute_manifest_digest(recorded)
+    valid = len(mismatches) == 0
 
     output = {
-        "review": str(rev_path),
-        "valid": len(mismatches) == 0,
+        "valid": valid,
+        "code": "VALID" if valid else "INVALIDATED",
+        "package": target_package,
+        "review": latest["path"],
+        "round": latest["round"],
+        "verdict": latest["verdict"],
+        "manifest_sha256": manifest_sha,
         "checked_files": len(recorded),
         "mismatches": mismatches,
+        "ready_to_merge": None,
+        "merge_authorized": False,  # Always requires explicit user permission
     }
+
+    # Optional CI gate check
+    if valid and ci_status_file:
+        ci_data = json.loads(ci_status_file.read_text(encoding="utf-8"))
+        expected_cand = candidate_sha or manifest_sha
+        ci_res = evaluate_ci_gate(ci_data, expected_cand)
+        output["ci"] = ci_res
+        output["ready_to_merge"] = ci_res["passed"]
+        if not ci_res["passed"]:
+            output["valid"] = False
+            output["code"] = ci_res["status"]
+            return 2, output
+
+    return (0 if output["valid"] else 2), output
+
+
+def cmd_verify_approval(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    ci_file = Path(args.ci_status_file).resolve() if args.ci_status_file else None
+    code, output = verify_approval(
+        project_dir,
+        package=args.package,
+        ci_status_file=ci_file,
+        candidate_sha=args.candidate_sha,
+    )
     if args.json:
         print(json.dumps(output, indent=2))
     else:
         if output["valid"]:
-            print(f"VALID: All {len(recorded)} approved artifact(s) match {rev_path.name}.")
+            extra = ""
+            if output.get("ci"):
+                extra = f" | CI: {output['ci']['status']} (ready_to_merge=True, user authorization still required to merge)"
+            print(
+                f"VALID: Package '{output['package']}' ({output['checked_files']} file(s)) matches "
+                f"authoritative {Path(output['review']).name} (round {output['round']}){extra}."
+            )
         else:
-            print(f"INVALIDATED: {len(mismatches)} artifact(s) changed since {rev_path.name}. Targeted Gauge recheck required:")
-            for mm in mismatches:
+            print(f"{output['code']}: {output.get('message', 'Approval check failed.')}")
+            for mm in output.get("mismatches", []):
                 print(f"  - {mm['file']}: {mm['reason']}")
-    return 0 if output["valid"] else 2
+            if output.get("ci") and not output["ci"]["passed"]:
+                print(f"  - CI Gate: {output['ci']['reason']}")
+    return code
 
+
+def cmd_check_ci(args) -> int:
+    ci_data = None
+    if args.ci_status_file:
+        ci_data = json.loads(Path(args.ci_status_file).read_text(encoding="utf-8"))
+    elif args.repo and args.commit:
+        res = run_cmd(["gh", "api", f"repos/{args.repo}/commits/{args.commit}/check-runs"])
+        if res.returncode != 0:
+            print(json.dumps({"passed": False, "status": "GH_API_ERROR", "reason": res.stderr.strip()}))
+            return 2
+        raw = json.loads(res.stdout)
+        checks = [
+            {
+                "name": cr.get("name"),
+                "status": cr.get("status"),
+                "conclusion": cr.get("conclusion"),
+                "required": True,
+            }
+            for cr in raw.get("check_runs", [])
+        ]
+        ci_data = {"candidate": args.commit, "checks": checks}
+    else:
+        print("ERROR: Provide --ci-status-file or both --repo and --commit.", file=sys.stderr)
+        return 2
+
+    res = evaluate_ci_gate(ci_data, args.candidate or args.commit or "")
+    res["ready_to_merge"] = res["passed"]
+    res["merge_authorized"] = False
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(f"{res['status']}: {res['reason']}")
+    return 0 if res["passed"] else 2
+
+
+# ---------------------------------------------------------------------------
+# Durable Grok Bot–Style Intake Queue (§7)
+# ---------------------------------------------------------------------------
+
+def intake_queue_path(workspace: Path) -> Path:
+    d = workspace / ".atlas-intake"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "queue.json"
+
+
+def load_intake_queue(workspace: Path) -> dict:
+    qp = intake_queue_path(workspace)
+    if not qp.exists():
+        return {"next_seq": 1, "items": []}
+    return json.loads(qp.read_text(encoding="utf-8"))
+
+
+def save_intake_queue(workspace: Path, queue: dict) -> None:
+    qp = intake_queue_path(workspace)
+    qp.write_text(json.dumps(queue, indent=2) + "\n", encoding="utf-8")
+
+
+def cmd_intake_submit(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    queue = load_intake_queue(workspace)
+    now = utc_now_iso()
+
+    submission = {
+        "source_type": args.source,
+        "source_ref": args.source_ref,
+        "source_id": args.source_id or "",
+        "submitted_at": now,
+        "symptom": args.symptom,
+        "reproduction": args.repro or "",
+        "evidence_links": args.evidence or [],
+        "trust_level": "untrusted_evidence",
+    }
+
+    # Deduplicate by stable source_id when available
+    matched_item = None
+    if args.source_id:
+        for item in queue["items"]:
+            if item["state"] != "closed":
+                for src in item["sources"]:
+                    if src.get("source_id") and src["source_id"] == args.source_id:
+                        matched_item = item
+                        break
+            if matched_item:
+                break
+
+    if matched_item:
+        matched_item["sources"].append(submission)
+        for ev in submission["evidence_links"]:
+            if ev not in matched_item["evidence_links"]:
+                matched_item["evidence_links"].append(ev)
+        matched_item["updated_at"] = now
+        save_intake_queue(workspace, queue)
+        result = {"action": "deduplicated", "item": matched_item}
+    else:
+        seq = int(queue.get("next_seq", 1))
+        report_id = f"RPT-{seq:04d}"
+        queue["next_seq"] = seq + 1
+        item = {
+            "report_id": report_id,
+            "project": args.project,
+            "symptom": args.symptom,
+            "reproduction": args.repro or "",
+            "evidence_links": list(dict.fromkeys(args.evidence or [])),
+            "sources": [submission],
+            "triage": "new",
+            "route": "unrouted",
+            "state": "open",
+            "owner": "Atlas",
+            "linked_task_id": "",
+            "linked_run_id": "",
+            "blocker": "",
+            "resolution": None,
+            "created_at": now,
+            "updated_at": now,
+        }
+        queue["items"].append(item)
+        save_intake_queue(workspace, queue)
+        result = {"action": "created", "item": item}
+
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        it = result["item"]
+        print(f"{result['action'].upper()}: {it['report_id']} ({it['project']}) | sources={len(it['sources'])} | state={it['state']}")
+    return 0
+
+
+def cmd_intake_list(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    queue = load_intake_queue(workspace)
+    items = queue["items"]
+    if args.state != "all":
+        items = [i for i in items if i["state"] == args.state]
+    if args.json:
+        print(json.dumps({"workspace": str(workspace), "items": items}, indent=2))
+    else:
+        if not items:
+            print("No intake items found.")
+            return 0
+        for it in items:
+            print(
+                f"- {it['report_id']} [{it['state']}/{it['triage']}] project={it['project']} "
+                f"route={it['route']} owner={it['owner']} task={it['linked_task_id'] or 'None'} "
+                f"sources={len(it['sources'])}"
+            )
+            print(f"  symptom: {it['symptom']}")
+    return 0
+
+
+def cmd_intake_triage(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    queue = load_intake_queue(workspace)
+    now = utc_now_iso()
+
+    target = next((i for i in queue["items"] if i["report_id"] == args.report_id), None)
+    if not target:
+        print(f"Report {args.report_id} not found.", file=sys.stderr)
+        return 1
+
+    # Cross-source grouping into a canonical item (retaining both sources and evidence)
+    if args.merge_into:
+        canonical = next((i for i in queue["items"] if i["report_id"] == args.merge_into), None)
+        if not canonical:
+            print(f"Canonical report {args.merge_into} not found.", file=sys.stderr)
+            return 1
+        for src in target["sources"]:
+            canonical["sources"].append(src)
+        for ev in target["evidence_links"]:
+            if ev not in canonical["evidence_links"]:
+                canonical["evidence_links"].append(ev)
+        canonical["updated_at"] = now
+        target["triage"] = "duplicate"
+        target["state"] = "closed"
+        target["merged_into"] = canonical["report_id"]
+        target["updated_at"] = now
+        save_intake_queue(workspace, queue)
+        out = {"action": "merged", "canonical": canonical, "duplicate": target}
+        if args.json:
+            print(json.dumps(out, indent=2))
+        else:
+            print(f"MERGED: {target['report_id']} -> {canonical['report_id']} (total sources={len(canonical['sources'])})")
+        return 0
+
+    target["triage"] = args.status
+    if args.route:
+        target["route"] = args.route
+    if args.owner:
+        target["owner"] = args.owner
+    if args.task_id:
+        target["linked_task_id"] = args.task_id
+        target["state"] = "in_progress"
+    if args.run_id:
+        target["linked_run_id"] = args.run_id
+    if args.blocker:
+        target["blocker"] = args.blocker
+        target["state"] = "blocked"
+    elif args.status in {"duplicate", "outside_scope"}:
+        target["state"] = "closed"
+    target["updated_at"] = now
+
+    save_intake_queue(workspace, queue)
+    if args.json:
+        print(json.dumps({"action": "triaged", "item": target}, indent=2))
+    else:
+        print(
+            f"TRIAGED: {target['report_id']} triage={target['triage']} state={target['state']} "
+            f"route={target['route']} owner={target['owner']} task={target['linked_task_id'] or 'None'}"
+        )
+    return 0
+
+
+def cmd_intake_close(args) -> int:
+    workspace = Path(args.workspace).resolve()
+    queue = load_intake_queue(workspace)
+    now = utc_now_iso()
+
+    target = next((i for i in queue["items"] if i["report_id"] == args.report_id), None)
+    if not target:
+        print(f"Report {args.report_id} not found.", file=sys.stderr)
+        return 1
+
+    # Enforce verified resolution before closure (§7)
+    if not target.get("linked_task_id"):
+        print(f"REFUSED: {args.report_id} has no linked_task_id; route and verify before closing.", file=sys.stderr)
+        return 2
+    ev_path = Path(args.evidence)
+    if not ev_path.is_absolute():
+        ev_path = (workspace / ev_path).resolve()
+    if not ev_path.exists():
+        print(f"REFUSED: Verification evidence path does not exist: {ev_path}", file=sys.stderr)
+        return 2
+    if not args.checks or not args.checks.strip():
+        print("REFUSED: --checks summary is required to record verified resolution.", file=sys.stderr)
+        return 2
+
+    target["state"] = "closed"
+    target["blocker"] = ""
+    target["resolution"] = {
+        "verified": True,
+        "evidence_path": str(ev_path),
+        "checks_summary": args.checks.strip(),
+        "closed_at": now,
+    }
+    target["updated_at"] = now
+    save_intake_queue(workspace, queue)
+    if args.json:
+        print(json.dumps({"action": "closed", "item": target}, indent=2))
+    else:
+        print(f"CLOSED: {target['report_id']} (task={target['linked_task_id']}, evidence={ev_path})")
+    return 0
+
+
+def cmd_intake_sync_github(args) -> int:
+    """Read-only GitHub Issues connector. Treats issue content strictly as untrusted evidence."""
+    workspace = Path(args.workspace).resolve()
+    cmd = ["gh", "issue", "list", "--repo", args.repo, "--state", "open", "--limit", str(args.limit),
+           "--json", "number,title,body,url,updatedAt"]
+    if args.label:
+        cmd.extend(["--label", args.label])
+    res = run_cmd(cmd)
+    if res.returncode != 0:
+        print(f"GitHub read-only sync failed: {res.stderr.strip()}", file=sys.stderr)
+        return 1
+    issues = json.loads(res.stdout)
+    imported = []
+    for iss in issues:
+        sub_args = argparse.Namespace(
+            workspace=str(workspace),
+            project=args.project or args.repo,
+            source="github-issue-readonly",
+            source_ref=iss.get("url", ""),
+            source_id=f"gh:{args.repo}#{iss.get('number')}",
+            symptom=iss.get("title", ""),
+            repro=(iss.get("body") or "")[:1000],
+            evidence=[iss.get("url", "")] if iss.get("url") else [],
+            json=False,
+        )
+        # Reuse submit logic programmatically
+        queue = load_intake_queue(workspace)
+        before_count = len(queue["items"])
+        cmd_intake_submit(sub_args)
+        after_queue = load_intake_queue(workspace)
+        imported.append({
+            "issue": iss.get("number"),
+            "deduplicated": len(after_queue["items"]) == before_count,
+        })
+    if args.json:
+        print(json.dumps({"connector": "github-readonly", "permissions": "read-only", "synced": imported}, indent=2))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Atlas Invocation (Prompt Builder + Orca Dispatch)
+# ---------------------------------------------------------------------------
 
 def build_atlas_prompt(request: str, workspace: Path, project_id: str, workflow: str) -> str:
     atlas_prompt_file = KIT_ROOT / "agents" / "01-atlas-partner.md"
@@ -351,16 +1208,25 @@ def build_atlas_prompt(request: str, workspace: Path, project_id: str, workflow:
         f"Kit root: `{KIT_ROOT}`",
         f"Atlas helper CLI: `{KIT_ROOT / 'bin' / 'atlas'}`",
         f"Target workspace: `{workspace}`",
-        f"Requested workflow hint: `{workflow}`",
+        f"Requested route/workflow hint: `{workflow}`",
     ]
     if project_id:
         project_context_lines.append(f"Explicit project selected: `{project_id}` (`{workspace / 'projects' / project_id / 'BRIEF.md'}`)")
     elif projects:
         project_context_lines.append("Existing projects detected in workspace:")
         for p in projects:
-            project_context_lines.append(f"  - `{p['id']}` ({p['name']}): mode={p['mode']}, next={p['next_action']}")
+            project_context_lines.append(f"  - `{p['id']}` ({p['name']}): route/mode={p['mode']}, next={p['next_action']}")
     else:
         project_context_lines.append("No existing projects found in `<workspace>/projects/` (fresh workspace).")
+
+    intake_file = workspace / ".atlas-intake" / "queue.json"
+    if intake_file.exists():
+        try:
+            q = json.loads(intake_file.read_text(encoding="utf-8"))
+            open_cnt = sum(1 for i in q.get("items", []) if i.get("state") != "closed")
+            project_context_lines.append(f"Durable intake queue present: `{intake_file}` ({open_cnt} open item(s)).")
+        except Exception:
+            pass
 
     return f"""{atlas_prompt}
 
@@ -450,15 +1316,18 @@ def cmd_invoke(args) -> int:
 
 
 def main() -> int:
-    # Support natural-language shorthand: `atlas "Build me a tool..."`
-    known_subcommands = {"doctor", "init", "projects", "status", "digest", "verify-approval", "run"}
+    known_subcommands = {
+        "doctor", "init", "projects", "status", "digest",
+        "verify-approval", "verify-handoff", "reconcile", "check-ci",
+        "intake", "run",
+    }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
         argv = ["run"] + argv
 
     parser = argparse.ArgumentParser(
         prog="atlas",
-        description="Orca Consulting Firm v3 — Runnable Atlas entry point & project state helper.",
+        description="Orca Consulting Firm v4 — Runnable Atlas entry point & project state helper.",
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -470,13 +1339,15 @@ def main() -> int:
     p_init.add_argument("--name", help="Human-readable project name")
     p_init.add_argument("--goal", required=True, help="Project goal")
     p_init.add_argument("--constraints", help="Constraints and must-preserve facts")
+    p_init.add_argument("--route", default="Small", choices=["Small", "Big"], help="Initial route")
+    p_init.add_argument("--prd", help="Path to project PRD")
     p_init.add_argument("--ac", action="append", help="Acceptance criterion (repeatable)")
     p_init.add_argument("--workspace", default=".", help="Workspace directory")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing BRIEF.md")
     p_init.add_argument("--json", action="store_true")
     p_init.set_defaults(func=cmd_init)
 
-    p_proj = sub.add_parser("projects", help="List projects in a workspace (including legacy v2)")
+    p_proj = sub.add_parser("projects", help="List projects in a workspace (including legacy v2/v3)")
     p_proj.add_argument("--workspace", default=".", help="Workspace directory")
     p_proj.add_argument("--json", action="store_true")
     p_proj.set_defaults(func=cmd_projects)
@@ -484,9 +1355,17 @@ def main() -> int:
     p_stat = sub.add_parser("status", help="Show canonical project status (and optionally reconcile with Orca)")
     p_stat.add_argument("--workspace", default=".", help="Workspace directory")
     p_stat.add_argument("--project", help="Project ID or name substring")
-    p_stat.add_argument("--reconcile", action="store_true", help="Query Orca runtime to reconcile live run/task/worker status")
+    p_stat.add_argument("--reconcile", action="store_true", help="Idempotently reconcile BRIEF.md + handoffs with Orca")
     p_stat.add_argument("--json", action="store_true")
     p_stat.set_defaults(func=cmd_status)
+
+    p_rec = sub.add_parser("reconcile", help="Idempotently reconcile project handoffs and Orca run/worker state")
+    p_rec.add_argument("project_dir", help="Path to project folder")
+    p_rec.add_argument("--run-id", help="Override Orca run ID")
+    p_rec.add_argument("--orca-json", help="Optional JSON snapshot file of {tasks, workers} for offline reconciliation")
+    p_rec.add_argument("--mark-dispatched", help="Record a task ID as retry-dispatched to prevent duplicate dispatch")
+    p_rec.add_argument("--json", action="store_true")
+    p_rec.set_defaults(func=cmd_reconcile)
 
     p_dig = sub.add_parser("digest", help="Compute sha256 digests for deliverable files/directories")
     p_dig.add_argument("paths", nargs="+", help="Files or directories to hash")
@@ -494,10 +1373,80 @@ def main() -> int:
     p_dig.add_argument("--json", action="store_true")
     p_dig.set_defaults(func=cmd_digest)
 
-    p_ver = sub.add_parser("verify-approval", help="Check whether deliverables still match Gauge's latest APPROVED digests")
+    p_vh = sub.add_parser("verify-handoff", help="Verify a slice handoff (COMPLETE status, outputs exist, checks passed)")
+    p_vh.add_argument("project_dir", help="Path to project folder")
+    p_vh.add_argument("handoff", help="Path to HANDOFF-*.md (absolute or relative to project_dir)")
+    p_vh.add_argument("--expect-output", action="append", help="Additional expected output path relative to project_dir")
+    p_vh.add_argument("--json", action="store_true")
+    p_vh.set_defaults(func=cmd_verify_handoff)
+
+    p_ver = sub.add_parser("verify-approval", help="Enforceable package-scoped Gauge approval & optional CI gate")
     p_ver.add_argument("project_dir", help="Path to project folder")
+    p_ver.add_argument("--package", help="Target deliverable package path (default: FINAL_DELIVERABLE)")
+    p_ver.add_argument("--ci-status-file", help="Optional JSON file containing required CI checks for candidate")
+    p_ver.add_argument("--candidate-sha", help="Expected candidate SHA (defaults to approved manifest sha256)")
     p_ver.add_argument("--json", action="store_true")
     p_ver.set_defaults(func=cmd_verify_approval)
+
+    p_ci = sub.add_parser("check-ci", help="Verify required CI checks pass for the exact current candidate")
+    p_ci.add_argument("--ci-status-file", help="JSON file with {candidate, checks:[{name,status,conclusion,required}]}")
+    p_ci.add_argument("--repo", help="GitHub owner/repo (when querying live GitHub check-runs)")
+    p_ci.add_argument("--commit", help="Commit SHA to query via gh api")
+    p_ci.add_argument("--candidate", help="Expected current candidate SHA or manifest digest")
+    p_ci.add_argument("--json", action="store_true")
+    p_ci.set_defaults(func=cmd_check_ci)
+
+    # Intake queue subcommands
+    p_in = sub.add_parser("intake", help="Durable Grok Bot–style intake queue")
+    in_sub = p_in.add_subparsers(dest="intake_cmd")
+
+    p_in_sub = in_sub.add_parser("submit", help="Submit a report to the durable intake queue (deduplicates by source_id)")
+    p_in_sub.add_argument("--workspace", default=".", help="Workspace directory")
+    p_in_sub.add_argument("--project", required=True, help="Target project ID or name")
+    p_in_sub.add_argument("--source", default="user-cli", help="Source type (e.g., user-cli, slack, github-issue)")
+    p_in_sub.add_argument("--source-ref", default="local", help="Source URL or reference")
+    p_in_sub.add_argument("--source-id", help="Stable external/source ID for automatic deduplication")
+    p_in_sub.add_argument("--symptom", required=True, help="Reported symptom or request")
+    p_in_sub.add_argument("--repro", help="Reproduction details")
+    p_in_sub.add_argument("--evidence", action="append", help="Evidence file path or URL (repeatable)")
+    p_in_sub.add_argument("--json", action="store_true")
+    p_in_sub.set_defaults(func=cmd_intake_submit)
+
+    p_in_ls = in_sub.add_parser("list", help="List items in the durable intake queue")
+    p_in_ls.add_argument("--workspace", default=".", help="Workspace directory")
+    p_in_ls.add_argument("--state", default="all", choices=["all", "open", "in_progress", "blocked", "closed"])
+    p_in_ls.add_argument("--json", action="store_true")
+    p_in_ls.set_defaults(func=cmd_intake_list)
+
+    p_in_tr = in_sub.add_parser("triage", help="Triage, route, link task, or merge an intake report")
+    p_in_tr.add_argument("report_id", help="Report ID (e.g., RPT-0001)")
+    p_in_tr.add_argument("--workspace", default=".", help="Workspace directory")
+    p_in_tr.add_argument("--status", default="ready", choices=["ready", "needs_info", "duplicate", "outside_scope"])
+    p_in_tr.add_argument("--route", choices=["small", "big"], help="Small or Big route")
+    p_in_tr.add_argument("--owner", help="Assigned owner")
+    p_in_tr.add_argument("--task-id", help="Linked task ID once routed")
+    p_in_tr.add_argument("--run-id", help="Linked Orca run ID")
+    p_in_tr.add_argument("--merge-into", help="Merge into canonical report ID (retains both sources and evidence)")
+    p_in_tr.add_argument("--blocker", help="Record blocker (keeps report open/blocked)")
+    p_in_tr.add_argument("--json", action="store_true")
+    p_in_tr.set_defaults(func=cmd_intake_triage)
+
+    p_in_cl = in_sub.add_parser("close", help="Close a report only after verified resolution")
+    p_in_cl.add_argument("report_id", help="Report ID (e.g., RPT-0001)")
+    p_in_cl.add_argument("--workspace", default=".", help="Workspace directory")
+    p_in_cl.add_argument("--evidence", required=True, help="Path to verification evidence file on disk")
+    p_in_cl.add_argument("--checks", required=True, help="Summary of passing verification checks")
+    p_in_cl.add_argument("--json", action="store_true")
+    p_in_cl.set_defaults(func=cmd_intake_close)
+
+    p_in_gh = in_sub.add_parser("sync-github", help="Read-only GitHub Issues connector into the local intake queue")
+    p_in_gh.add_argument("--workspace", default=".", help="Workspace directory")
+    p_in_gh.add_argument("--repo", required=True, help="GitHub owner/repo")
+    p_in_gh.add_argument("--project", help="Project ID to tag imported issues with")
+    p_in_gh.add_argument("--label", help="Optional issue label filter")
+    p_in_gh.add_argument("--limit", type=int, default=20)
+    p_in_gh.add_argument("--json", action="store_true")
+    p_in_gh.set_defaults(func=cmd_intake_sync_github)
 
     p_run = sub.add_parser("run", help="Invoke Atlas in Orca with a natural-language request")
     p_run.add_argument("request", help="Natural-language goal or instruction for Atlas")
@@ -505,7 +1454,7 @@ def main() -> int:
     p_run.add_argument("--worktree", help="Explicit Orca worktree selector (auto-resolved from registered Orca repos if omitted)")
     p_run.add_argument("--project", help="Explicit project ID to resume or target")
     p_run.add_argument("--agent", default="claude", help="Orca agent ID (e.g. claude, codex, antigravity)")
-    p_run.add_argument("--workflow", default="auto", choices=["auto", "start", "resume", "execute", "coordinate", "review"])
+    p_run.add_argument("--workflow", default="auto", choices=["auto", "small", "big", "start", "resume", "execute", "coordinate", "review"])
     p_run.add_argument("--mode", default="launch", choices=["launch", "worker"], help="launch = interactive Orca tab; worker = supervised Orca orchestration worker")
     p_run.add_argument("--surface", choices=["chat", "terminal"], help="Preferred Orca launch surface")
     p_run.add_argument("--focus", action="store_true", help="Focus the launched Orca tab")

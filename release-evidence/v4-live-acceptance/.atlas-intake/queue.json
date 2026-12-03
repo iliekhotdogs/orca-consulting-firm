@@ -1,0 +1,85 @@
+{
+  "next_seq": 3,
+  "items": [
+    {
+      "report_id": "RPT-0001",
+      "project": "2026-12-02-pitch-ranker",
+      "symptom": "Banner title has typo Hackathon Pitch Rankr",
+      "reproduction": "python3 artifacts/banner.py",
+      "evidence_links": [
+        "projects/2026-12-02-pitch-ranker/artifacts/banner.py",
+        "projects/2026-12-02-pitch-ranker/BRIEF.md"
+      ],
+      "sources": [
+        {
+          "source_type": "slack",
+          "source_ref": "slack://pitch-ranker/101",
+          "source_id": "SRC-V4-01",
+          "submitted_at": "2026-12-03T02:54:56+00:00",
+          "symptom": "Banner title has typo Hackathon Pitch Rankr",
+          "reproduction": "python3 artifacts/banner.py",
+          "evidence_links": [
+            "projects/2026-12-02-pitch-ranker/artifacts/banner.py"
+          ],
+          "trust_level": "untrusted_evidence"
+        },
+        {
+          "source_type": "slack",
+          "source_ref": "slack://pitch-ranker/101-dup",
+          "source_id": "SRC-V4-01",
+          "submitted_at": "2026-12-03T02:54:56+00:00",
+          "symptom": "Banner title has typo Hackathon Pitch Rankr",
+          "reproduction": "",
+          "evidence_links": [
+            "projects/2026-12-02-pitch-ranker/BRIEF.md"
+          ],
+          "trust_level": "untrusted_evidence"
+        }
+      ],
+      "triage": "ready",
+      "route": "small",
+      "state": "closed",
+      "owner": "Atlas",
+      "linked_task_id": "task_1ab85867ab0d",
+      "linked_run_id": "run_410d6d395e40",
+      "blocker": "",
+      "resolution": {
+        "verified": true,
+        "evidence_path": "/Users/wesleypang/Documents/gemini/consulting-firm/release-evidence/v4-live-acceptance/projects/2026-12-02-pitch-ranker/artifacts/banner.py",
+        "checks_summary": "python3 artifacts/banner.py -> '# Hackathon Pitch Ranker' (PASS)",
+        "closed_at": "2026-12-03T02:55:17+00:00"
+      },
+      "created_at": "2026-12-03T02:54:56+00:00",
+      "updated_at": "2026-12-03T02:55:17+00:00"
+    },
+    {
+      "report_id": "RPT-0002",
+      "project": "2026-12-02-pitch-ranker",
+      "symptom": "Banner title wraps awkwardly on 40-char narrow terminals",
+      "reproduction": "",
+      "evidence_links": [],
+      "sources": [
+        {
+          "source_type": "user-cli",
+          "source_ref": "cli://202",
+          "source_id": "SRC-V4-02",
+          "submitted_at": "2026-12-03T02:54:56+00:00",
+          "symptom": "Banner title wraps awkwardly on 40-char narrow terminals",
+          "reproduction": "",
+          "evidence_links": [],
+          "trust_level": "untrusted_evidence"
+        }
+      ],
+      "triage": "new",
+      "route": "unrouted",
+      "state": "open",
+      "owner": "Atlas",
+      "linked_task_id": "",
+      "linked_run_id": "",
+      "blocker": "",
+      "resolution": null,
+      "created_at": "2026-12-03T02:54:56+00:00",
+      "updated_at": "2026-12-03T02:54:56+00:00"
+    }
+  ]
+}

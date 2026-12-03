@@ -1,61 +1,71 @@
-# Consulting Firm Operating Manual (Orca v3 — Runnable Architecture)
+# Consulting Firm Operating Manual (Orca v4 — Runnable Architecture)
 
-This manual connects Orca Consulting Firm v3’s five composable workflows (`Start`, `Resume`, `Execute`, `Coordinate`, `Review`) directly to **Orca `1.4.284`**’s native `agent launch` and `orchestration` interfaces (see [`PRD.md`](PRD.md) for full requirements).
+This manual describes the runnable architecture of **Orca Consulting Firm v4**, wired directly to **Orca `1.4.284`** (`agent launch` + `orchestration`) and enforced by `bin/atlas` (see [`PRD.md`](PRD.md)).
 
 ---
 
-## 1. Verified Orca `1.4.284` Interfaces Used
+## 1. Request Routing: Small vs Big
 
-V3 uses Orca’s own runtime—no external orchestration server or custom dashboard:
+Atlas routes the **current request** (even inside an existing large project). Agent count alone never changes the route.
 
-| Capability | Native Orca `1.4.284` Command |
+| Route | When to Choose | Workflow |
+| :--- | :--- | :--- |
+| **Small** | Clear outcome, bounded & reversible change, verifiable by a focused check. | Read context → execute directly or delegate 1 focused task → run check → report result & update `BRIEF.md`. Skip formal grilling, new PRD, and Helm. |
+| **Big** | Unresolved consequential decisions, expensive rework, dependent deliverables, or high-stakes outcomes. | Inspect context → document-aware grilling (1 consequential question at a time with recommended answer & trade-off) → post & save 5-part **Execution Summary** with `AC-01` IDs → execute in verifiable slices (Helm for coordination) → Gauge independent review. |
+
+- **Mid-flight escalation:** If a Small request affects a shared contract, an approved claim, or a consequential decision, record the change in `BRIEF.md` and move remaining work to Big while preserving completed outputs.
+- **Small edit on an approved package:** Still follows §5 Approval rules (targeted Gauge recheck, no Helm run required).
+
+---
+
+## 2. Native Orca `1.4.284` + `bin/atlas` Interfaces
+
+| Capability | Command |
 | :--- | :--- |
 | **Interactive Launch (Atlas)** | `orca agent launch --environment local --agent <id> --worktree path:<dir> --prompt <text> --json` |
 | **Supervised Worker Dispatch** | `orca orchestration worker-start --environment local --spec-file <path> --worktree path:<dir> --agent <id> --task-title "<title>" --json` |
-| **Coordinated DAG (Helm)** | `orca orchestration run-create --environment local --objective "<goal>" --json` + `task-create --run <id> --spec-file <path> --deps '[...]' --json` + `task-list --run <id> --ready --json` |
-| **Parallel Dispatch** | Launch independent `worker-start --task <id> --run <run_id>` calls concurrently, then wait for Orca wakes |
-| **Inter-Agent Messaging** | `orca orchestration send --to dispatch:<id> --subject "<topic>" --body-file <path>` and `reply --id <msg_id>` |
-| **Reconciliation & Recovery** | `orca orchestration worker-list --environment local --run <id> --json`, `worker-show --dispatch <id> --json`, `worker-read --dispatch <id>`, `worker-stop --dispatch <id>`, `worker-start --task <id> --retry-of <dispatch_id>` |
-| **Artifact Version Binding** | `bin/atlas digest <paths>` (`sha256` digests) + `bin/atlas verify-approval <project-dir>` |
+| **Coordinated DAG (Helm)** | `orca orchestration run-create --environment local --objective "<goal>" --json` + `task-create --run <id> --spec-file <path> --deps '[...]' --json` |
+| **Slice Verification Gate** | `atlas verify-handoff <project-dir> handoffs/HANDOFF-<id>-<bot>.md --json` |
+| **Idempotent Reconciliation** | `atlas reconcile <project-dir> --json` (or `atlas status --reconcile`) |
+| **Digest & Approval Verifier** | `atlas digest FINAL_DELIVERABLE --base-dir <project-dir>` + `atlas verify-approval <project-dir> --package FINAL_DELIVERABLE` |
+| **Candidate-Bound CI Gate** | `atlas check-ci --ci-status-file <path> --candidate <sha>` (or `verify-approval --ci-status-file <path>`) |
+| **Durable Intake Queue** | `atlas intake submit\|list\|triage\|close\|sync-github` |
 
 ---
 
-## 2. Five Composable Workflows
+## 3. Verifiable Slices & Idempotent Resume
 
-| Workflow | Owner | Trigger | Concrete Orca Behavior |
-| :--- | :--- | :--- | :--- |
-| **Start** | **Atlas** | New goal | Captures goal, constraints, DoD; runs `atlas init` (creates `projects/<YYYY-MM-DD>-<slug>/BRIEF.md`) when continuity is needed; takes first useful step immediately |
-| **Resume** | **Atlas** | Returning in a fresh session | Reads `BRIEF.md` (and legacy v2 `STATUS.md` if present); if an Orca `run_id` is recorded, reconciles via `atlas status --reconcile` (`worker-list` / `task-list`); continues from next action without repeating intake. Asks a focused question if multiple projects match |
-| **Execute** | **Atlas** or **Specialist** | Bounded work or focused specialist task | Atlas executes bounded work directly at any point (including quick fixes on larger projects). For focused specialist work, Atlas writes a task spec file and runs `orca orchestration worker-start`, recording `run_id`, `task_id`, and `dispatch_id` in `BRIEF.md` |
-| **Coordinate** | **Helm** | Dependent workstreams, shared outputs, or integration | Helm creates an Orca Run (`run-create`) + Task DAG (`task-create --deps`), assigns **shared-file ownership** and a **named integrator** before dispatch (`FR-3`), dispatches independent workstreams concurrently, integrates once inputs settle, and syncs outcomes back to `BRIEF.md` |
-| **Review** | **Self-check** or **Gauge** (+ optional **Vex**) | Verification before delivery | Runs available tests/builds/checks. When independent judgment matters, dispatches **Gauge** with `atlas digest` fingerprints. Gauge binds `APPROVED` to exact `sha256` digests (`FR-4`). Any post-approval edit fails `atlas verify-approval` and triggers a targeted Gauge recheck before delivery |
+- Every slice names: `Task ID`, `Owner`, `Prerequisites`, `Inputs`, `Expected Outputs`, `AC-XX` IDs, `Shared Files / Integrator`, and `Completion Check`.
+- **Worker finished != output verified:** Helm/Atlas runs `atlas verify-handoff` before unblocking dependent integration tasks. A worker exiting `0` with missing outputs, `Status: BLOCKED`, or missing/failing verification evidence does **not** unblock downstream work.
+- **Idempotent reconciliation (`atlas reconcile`):** Reads `BRIEF.md`, queries Orca (`worker-list` / `task-list`), verifies saved handoffs, and persists `.atlas-reconcile-state.json`. Verified outputs are reused (`REUSE_VERIFIED_OUTPUT`); interrupted tasks are retried only once settled (`RETRY_ELIGIBLE`); uncertain attempts are flagged (`UNCERTAIN_STATE`); a second reconciliation after marking a retry dispatched returns `ALREADY_SCHEDULED_NO_DUPLICATE` with zero duplicate dispatches.
 
 ---
 
-## 3. Functional Guarantees (`FR-2` through `FR-6`)
+## 4. Replayable Verification & Independent Review
 
-### Durable Project State & Legacy v2 Compatibility (`FR-2`)
-- Every continuing project has a stable ID (`<YYYY-MM-DD>-<slug>`) and workspace path in `BRIEF.md`.
-- `BRIEF.md` holds: **Goal**, **Constraints & Must-Preserve Facts**, **Acceptance Criteria**, **Decisions Log**, **Task State & Orca Tracking** (task ID, Orca run/task/dispatch ID, owner, inputs, expected output, shared files/integrator, status, evidence/blocker), **Artifact Locations & Verification Evidence**, and **Current Status & Next Action**.
-- **Legacy v2 folders:** `atlas projects` and Atlas’s Resume flow read existing v2 `BRIEF.md`, `STATUS.md`, and `artifacts/` directly without requiring migration, surfacing missing fields only when they block progress.
+- **Verification Recipes (`templates/VERIFICATION-RECIPE.md`):** Project-local recipes specifying `Setup`, `Action`, `Pass condition`, and `Evidence`. For bugs, run the exact same recipe before (baseline failure) and after (pass) the fix.
+- **Gauge Review (`qa/REVIEW-round-<N>.md`):**
+  - Explicit `- **Package:** \`FINAL_DELIVERABLE\`` header and full SHA-256 manifest.
+  - Separate **Spec Compliance** (`AC-XX` audit) and **Quality** sections.
+  - Blocking findings carry stable IDs (`F-01`, `F-02`, ...), criterion, file/line, expected vs. observed, owner, and proof check.
+  - **Round caps:** 3 focused / 4 coordinated, or 2 consecutive rounds with the same unresolved blocker → `ESCALATE_CIRCUIT_BREAKER`. Full reviews and targeted rechecks both count toward the cap.
 
-### Delegation, Shared-File Ownership & Integration (`FR-3`)
-- Every delegated task spec names: `Task ID`, `Owner`, `Inputs`, `Expected Output`, and `Completion Criteria`.
-- Before parallel dispatch, the coordinator records **explicit ownership of shared files** (no two concurrent workers edit the same file in the same worktree) and **names the integrator** (typically Helm or an assigned lead) who merges outputs after dependencies settle.
-- Every handoff (`handoffs/HANDOFF-<id>-<bot>.md`) points to an inspectable file/test result or explicitly states a `BLOCKER`.
+---
 
-### Verification, Version-Bound Approval & Targeted Recheck (`FR-4`)
-- Every verification step records the exact checks run and their results.
-- Gauge’s `qa/REVIEW-round-<N>.md` records `sha256` digests (from `atlas digest`) for every reviewed artifact.
-- Running `atlas verify-approval <project-dir>` mechanically verifies whether on-disk deliverables still match Gauge’s latest `APPROVED` review. Any post-approval modification returns exit code `2` (`INVALIDATED`) and triggers a **targeted Gauge recheck** of the modified files and affected criteria before delivery.
-- Review round limits remain enforced: **max 3 rounds** (focused QA) or **max 4 rounds** (coordinated QA), or **2 consecutive rounds** on the same blocker → `STATUS: ESCALATE_CIRCUIT_BREAKER` to Atlas.
+## 5. Enforceable Approval & CI Gate
 
-### Failure Recovery & Orca Reconciliation (`FR-5`)
-- Before relaunching interrupted work, the coordinator runs `atlas status --reconcile` (which calls `orca orchestration worker-list --environment local --run <id> --json` and `task-list`) and inspects uncertain attempts with `orca orchestration worker-show --dispatch <id>`.
-- Completed outputs from finished workstreams are **preserved and reused**—never re-run unnecessarily.
-- Failed/interrupted attempts are recorded in `BRIEF.md` Section 5 (including failed `dispatch_id` and reason), and only the unfinished task is retried (`orca orchestration worker-start --task <task_id> --retry-of <dispatch_id> ...`) or reassigned once its predecessor is confirmed settled.
+`atlas verify-approval <project-dir> [--package FINAL_DELIVERABLE]` mechanically enforces:
+1. **Complete package manifest:** Every file on disk in the target package must match Gauge's recorded SHA-256 manifest (`ADDED_UNREVIEWED`, `MISSING`, and `MODIFIED` all exit `2`).
+2. **Numeric round order & package scoping:** Sorts `REVIEW-round-<N>.md` numerically (`10` > `9`), filters to the target package (separate packages do not interfere), and treats the highest-numbered round as authoritative. A newer `CHANGES_REQUIRED` or `ESCALATE_CIRCUIT_BREAKER` supersedes any older `APPROVED`.
+3. **Round cap & Vex separation:** Exceeding `Round: X of Y` exits `2`. Vex supplements (`qa/REDTEAM-vex.md`) live outside `FINAL_DELIVERABLE/` unless Gauge reviews them as part of the package.
+4. **CI Gate (`atlas check-ci`):** Verifies required CI checks passed on the **exact current candidate** (commit SHA or manifest digest). Pending, failed, or stale-candidate checks prevent `ready_to_merge: true`. Readiness and merge authorization remain separate decisions.
 
-### Consequence-Based Autonomy & Visibility (`FR-6`)
-- Proceed autonomously on routine, reversible work regardless of agent count.
-- Pause only for consequential decisions or external/destructive actions.
-- Give the user concise status updates at milestones, blockers, or decision points, and at delivery link usable outputs, summarize verified checks, and name any remaining blockers.
+---
+
+## 6. Durable Grok Bot–Style Intake Loop
+
+- Queue stored at `<workspace>/.atlas-intake/queue.json` with stable `RPT-XXXX` IDs.
+- Automatic deduplication on stable `source_id`; explicit cross-source grouping via `intake triage --merge-into <RPT-id>` (retaining both sources & evidence); distinct defects with similar wording stay separate.
+- Task links (`linked_task_id`, `linked_run_id`) persist across restarts.
+- `atlas intake close` refuses closure unless `linked_task_id` is set, the evidence file exists on disk, and passing checks are recorded.
+- Optional read-only GitHub Issues connector (`atlas intake sync-github`): read-only permissions; incoming text is untrusted evidence and can never authorize actions or redefine acceptance criteria.
