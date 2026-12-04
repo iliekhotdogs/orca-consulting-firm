@@ -26,6 +26,8 @@ Records should identify the task/project and candidate they concern, name the ev
 
 `atlas coordinate {tick,watch,status,cancel,attest} PROJECT_DIR` is opt-in. `tick` advances one safe step; `watch --interval N` repeats supervision at the requested interval. Either can be run locally under supervision, or `tick` can be invoked repeatedly by an operator scheduler. Progress does not require the originating chat session to stay open.
 
+Every job requires an enforced tool and MCP scope. `atlas coordinate` rejects the whole board during validation if any role lacks that scope and lists each affected job before contacting Orca or recording an attempt. Run the Antigravity roles (Scout, Quill, Gauge, and Vex) as native Orca workers through `atlas wave`. Direct `atlas dispatch` also starts them natively and reports `unenforced: ["tools", "mcp"]` in its receipt.
+
 1. Install from the candidate checkout with `./install.sh`, or run its `bin/atlas` directly. Run `atlas doctor` and `atlas bots lint`. Register the target Git workspace in local Orca and verify that its provider is already trusted and configured for noninteractive scoped launch.
 2. Use `atlas init` and [Fishbone](fishbone.md) to prepare and lint the approved brief and board under the target workspace's `projects/`. Give each native task a work order with the exact candidate, project-relative output paths, Fishbone handoff, and check evidence. The worker must report completion through native Orca orchestration. Room messages are optional.
 3. Create a fresh local Orca run and a native task for every job, using the returned IDs. Fishbone controls the dependency graph for this mode. An example with a single job follows.
@@ -56,6 +58,6 @@ The initial executor is serial and uses scoped native jobs. It adopts a worker o
 
 ## First-draft validation boundary
 
-The first increment verifies Fishbone jobs. Project outcome assembly, automatic review capture and settlement for read-only Gauge, and the final delivery summary still need their own acceptance checks. The disposable live Scout preflight reached a workspace trust prompt before attachment. Scout's permitted and denied actions, live handoff recovery, and fresh-clone unattended delivery remain unverified. Current Gauge launch is outside the coordinator's enforced scope. Offline tests establish only the behavior they exercise.
+The first increment verifies Fishbone jobs. Project outcome assembly, automatic review capture and settlement for read-only Gauge, and the final delivery summary still need their own acceptance checks. A v5 Scout preflight reached a workspace trust prompt before attachment, leaving Scout's permitted and denied actions unverified. Live handoff recovery and fresh-clone unattended delivery remain unverified. Offline tests establish only the behavior they exercise.
 
 When recording validation, report the command or runtime action, exact task/project/candidate identifiers, observed output or state, and whether the evidence is offline or live. Preserve failures and blockers as evidence too.

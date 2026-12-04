@@ -178,6 +178,39 @@ class TestAtlasCoordinator(unittest.TestCase):
         self.assertIn("execution", status)
         self.assertIn("jobs", status)
 
+    def test_coordinate_rejects_every_unscoped_role_before_dispatch(self):
+        unsupported = {"FB-01": "scout", "FB-03": "quill", "FB-04": "gauge", "FB-05": "vex"}
+        self.jobs[0].update(owner="scout", tools_needed=["Read"])
+        for job_id in ("FB-03", "FB-04", "FB-05"):
+            owner = unsupported[job_id]
+            job = self.job(job_id, f"artifacts/{owner}.md", "AC-01", {"FB-01": "Use source"})
+            job.update(owner=owner, tools_needed=["Read"])
+            self.jobs.append(job)
+            self.task_ids[job_id] = f"native_{job_id}"
+        self.save_board()
+        binding = self.project / "COORDINATOR.json"
+        config = json.loads(binding.read_text(encoding="utf-8"))
+        config["tasks"] = self.task_ids
+        binding.write_text(json.dumps(config), encoding="utf-8")
+        self.task_state.write_text(json.dumps([
+            {"id": task_id, "run_id": "run_fixture", "status": "ready", "result": None}
+            for task_id in self.task_ids.values()
+        ]), encoding="utf-8")
+
+        lint = run_atlas("fishbone", "lint", self.project, env=self.env)
+        self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
+        for action in ("tick", "status"):
+            with self.subTest(action=action):
+                result = run_atlas("coordinate", action, self.project, "--json", env=self.env)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                for job_id, owner in unsupported.items():
+                    self.assertIn(f"{job_id}: {owner} (antigravity)", result.stderr)
+                self.assertIn("requires enforced tool and MCP scope", result.stderr)
+                self.assertNotIn("reconcil", result.stderr.lower())
+        self.assertFalse((self.project / ".atlas" / "coordinator.json").exists())
+        self.assertFalse((self.workspace / ".atlas" / "gen").exists())
+        self.assertEqual(self.calls_log(), [])
+
     def test_tick_persists_run_candidate_and_every_native_task_mapping(self):
         result = self.command("tick")
         state = json.loads((self.project / "COORDINATOR.json").read_text(encoding="utf-8"))

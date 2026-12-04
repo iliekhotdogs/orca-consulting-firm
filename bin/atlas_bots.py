@@ -382,6 +382,11 @@ def bot_supports_tool(profile: Dict[str, Any], required_tool: str) -> bool:
 # Scoped Launch Builder (§3.2)
 # ---------------------------------------------------------------------------
 
+def unenforced_launch_scope(agent: str) -> List[str]:
+    """Return the scopes that the legacy launcher cannot enforce for this agent."""
+    return [] if agent in {"claude", "codex"} else ["tools", "mcp"]
+
+
 def build_scoped_launch(
     kit_root: Path,
     bot_name: str,
@@ -484,7 +489,7 @@ def build_scoped_launch(
     }
 
     # 5. Scoped agent CLI command
-    unenforced: List[str] = []
+    unenforced = unenforced_launch_scope(agent)
     builtin_tools = sorted({parse_tool_base(t) for t in allow_list if parse_tool_base(t)})
     wt = worktree or f"path:{workspace}"
     title = f"{bot_name} {job_id}".strip()
@@ -517,7 +522,6 @@ def build_scoped_launch(
         ]
         scoped_cmd = " ".join(shlex.quote(p) for p in cli_parts)
     else:
-        unenforced = ["tools", "mcp"]
         scoped_cmd = ""
 
     orca_commands: List[List[str]] = []

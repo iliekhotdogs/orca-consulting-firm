@@ -13,10 +13,11 @@ Normative rules live in **[`RULES.md`](RULES.md)**.
 - `bin/atlas_intake.py` — Optional intake queue and read-only GitHub connector (loaded only when `[intake] enabled = true` in `atlas.toml`).
 
 ## Legacy: Scoped Launch Topology (Orca 1.4.284)
-Optional hardened path, kept for work that RULES R-11 covers. The default path is `atlas wave`.
+The default path is `atlas wave`. Scout, Quill, Gauge, and Vex run as native Antigravity workers through `atlas wave` or direct `atlas dispatch`. Direct dispatch for these roles reports `unenforced: ["tools", "mcp"]` in JSON and `UNENFORCED: tools,mcp` in terminal output.
 
-Because `orca orchestration worker-start` does not accept per-worker tool/MCP/prompt flags, `atlas dispatch` scopes the agent CLI inside an Orca terminal and attaches it as a supervised worker (flat 1-hop dispatch owned by `atlas`; optional `helm`/`vex` profiles live in `bots/optional/`):
-1. `atlas dispatch` atomically emits instance-keyed `.atlas/gen/<bot>-<job_id>.{mcp.json,settings.json,prompt.md}` (safe for parallel same-bot instances such as `scout` × N or `forge` × N), injects `--brief BRIEF.md` for workers (stripped automatically for `fresh_context: true` reviewers), supports `--tier` overrides, warns on shared `forge` worktrees, and logs the context budget.
+The optional hardened path for RULES R-11 requires enforced tool and MCP scope. `atlas coordinate` validates every job's role before it contacts Orca or records an attempt and rejects the board if any job lacks enforced scope. For supported scoped profiles, `atlas dispatch` applies scope to the agent CLI inside an Orca terminal and attaches it as a supervised worker owned by Atlas.
+
+1. `atlas dispatch` atomically emits instance-keyed `.atlas/gen/<bot>-<job_id>.{mcp.json,settings.json,prompt.md}` (safe for parallel same-bot instances such as `forge` × N), injects `--brief BRIEF.md` for workers (stripped automatically for `fresh_context: true` reviewers), supports `--tier` overrides, warns on shared `forge` worktrees, and logs the context budget.
 2. `orca terminal create --worktree <ws> --title "<bot> <job>" --json --command "<scoped CLI>"`
 3. `orca terminal wait --terminal <handle> --for tui-idle --json` (fails fast on `agent-trust-workspace`).
 4. `orca orchestration worker-start --environment local --task <task> --run <run> --terminal <handle> --json`

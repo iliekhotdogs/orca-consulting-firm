@@ -1406,8 +1406,8 @@ def cmd_dispatch(args) -> int:
                 f"mcp={cb['mcp_count']}, injected_bytes={cb['injected_file_bytes']}, "
                 f"brief={cb['brief_injected']}, fresh_qa={cb['fresh_context_enforced']}"
             )
-            if plan["unenforced"]:
-                print(f"  UNENFORCED: {','.join(plan['unenforced'])}")
+            if "notice" in receipt:
+                print(f"  {receipt['notice']}")
             for step in plan["orca_commands"]:
                 print(f"  $ {' '.join(step)}")
         return 0
@@ -1565,6 +1565,8 @@ def cmd_dispatch(args) -> int:
             f"DISPATCHED [{plan['bot']}] rc={rc} | budget: prompt_tokens_est={cb['prompt_tokens_est']}, "
             f"tools={cb['tool_count']}, mcp={cb['mcp_count']}, injected_bytes={cb['injected_file_bytes']}"
         )
+        if "notice" in receipt:
+            print(f"  {receipt['notice']}")
     return rc
 
 

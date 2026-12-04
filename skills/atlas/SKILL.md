@@ -25,4 +25,4 @@ Read once at start: `__SKILL_DIR__/RULES.md` (normative, ~1K tokens) and `__SKIL
 - Fresh perspective happens at three points only: plan check, stuck-job diagnosis, final review.
 
 ## Legacy commands (optional)
-`atlas dispatch` (scoped-terminal launcher), `atlas coordinate`, `atlas reconcile`, `atlas verify-approval`, `atlas check-ci`: still work. Use them only when R-11 calls for hardened proof.
+Use `atlas coordinate` only when R-11 calls for hardened proof and every job has an enforced tool and MCP scope. It rejects boards containing Antigravity roles before dispatch. Run Scout, Quill, Gauge, and Vex as native Orca workers with `atlas wave`. Direct `atlas dispatch` uses a scoped terminal for supported agents and reports `UNENFORCED: tools,mcp` for Antigravity. Use `atlas reconcile`, `atlas verify-approval`, and `atlas check-ci` when R-11 calls for hardened proof.

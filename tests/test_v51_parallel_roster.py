@@ -161,6 +161,7 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         ], env={**os.environ, "ORCA_CLI_COMMAND": str(fake_orca)}, atlas_bin=kit / "bin" / "atlas")
 
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("UNENFORCED: tools,mcp", result.stdout)
         calls = (self.root / "calls.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(calls), 1)
         argv = json.loads(calls[0])
