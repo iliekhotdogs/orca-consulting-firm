@@ -55,3 +55,15 @@ This increment narrows the reliability work to durable, restartable progression 
 - Full telemetry coverage and validation of every unattended transition. Existing metrics requirements remain in force, but this increment does not claim complete live telemetry.
 
 See **[`docs/unattended-progression.md`](docs/unattended-progression.md)** for the evidence boundary and review checklist. The status of these items must be updated from recorded evidence, not inferred from offline tests.
+
+## 5. Unattended Execution Efficiency
+
+An approved brief should reach a verified local candidate without prompts between ready stages. Preserve the Small single-session route and the evidence and authorization needed for higher-risk work. See [workflow prior art](docs/workflow-prior-art.md) for the research behind the agent rules.
+
+The following scenarios define acceptance for runtime enforcement and measurement. Agent instructions cover operator behavior today. Live acceptance remains pending.
+
+- Repeated ticks and restart with an unchanged blocked, active, or already verified job start zero new worker or reviewer sessions for it. When a specific gate is satisfied, the next eligible job starts once while independent release gates remain pending.
+- An incomplete handoff or failing required local check starts zero Gauge reviews. An unchanged approved candidate reuses its verdict. Approving a changed candidate requires a new verdict and identifies checks that were rerun and criteria carried with matching inputs.
+- A retryable dispatch failure stays within its retry budget across restarts. A trust, authorization, or ambiguous settlement blocker starts zero further attempts until resolved. Record each retry reason.
+- A disposable smoke for a required live path exercises the riskiest prerequisite before full integration when authorized and launchable. Independent work can continue if that path is blocked.
+- A representative Focused or Big run reports ready-to-dispatch delay, dispatch and review attempts, checks rerun or reused, and owner nudges. Compare against a repeatable baseline and record token counts only when Orca supplies them.

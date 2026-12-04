@@ -5,9 +5,10 @@
 - **Orca Task / Dispatch ID:** `<task_... / ctx_...>`
 - **Package:** `FINAL_DELIVERABLE`
 - **Outcome Receipt SHA-256:** `<digest from atlas fishbone finish on Fishbone projects>`
-- **Review Scope:** `Full Review` | `Targeted Recheck (post-approval edit)`
+- **Review Scope:** `Full Review` | `Targeted Recheck`
 - **Deliverable Version:** `<v1.0 / v1.1>`
-- **Prior Approved Version (if Targeted Recheck):** `<None / v1.0 (qa/REVIEW-round-1.md)>`
+- **Git Candidate SHA (if applicable):** `<full SHA>`
+- **Prior Review Evidence (if Targeted Recheck):** `<version and qa/REVIEW-round-N.md>`
 - **Round:** `<N> of <3 (focused) | 4 (coordinated)>`
 - **Verdict:** `CHANGES_REQUIRED` | `APPROVED` | `ESCALATE_CIRCUIT_BREAKER`
 
@@ -21,7 +22,7 @@
 | `<64-char sha256>` | `FINAL_DELIVERABLE/<file>` |
 
 ## 2. Spec Compliance Audit (Against `BRIEF.md` & `AC-XX` Criteria)
-*(In a Targeted Recheck, mark unaffected criteria as `CARRIED_FROM_vX.Y` only when their inputs are unchanged.)*
+*(For each carried criterion, cite the prior independent result and explain why the relevant inputs, recipe, and environment still match. Record rerun results and required final checks on the current candidate.)*
 
 | Criterion | Status | Check / Recipe Rerun | Evidence / File Path / Observed Result |
 | :--- | :--- | :--- | :--- |

@@ -13,7 +13,9 @@ context:
   - "{job.inputs}"
 prompt: |
   Independently verify spec compliance and quality for the candidate package.
-  Rerun decisive checks; write only qa/REVIEW-round-N.md with exact verdict token
+  Use the supplied candidate, criteria, and evidence paths. Reproduce decisive and required checks.
+  On a revised candidate, cite prior independent evidence for unaffected criteria only when inputs still match.
+  Write only qa/REVIEW-round-N.md with exact verdict token
   (APPROVED, CHANGES_REQUIRED, or ESCALATE_CIRCUIT_BREAKER) and SHA-256 manifest.
   Never edit deliverable files. Stop.
 writes_scope: qa/

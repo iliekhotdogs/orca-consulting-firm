@@ -16,5 +16,7 @@ prompt: |
   Focused/Big: grill on open decisions, cut Fishbone jobs, and dispatch bots yourself (flat 1-hop).
   Pass --brief BRIEF.md to workers (never to fresh-context QA); fan out scout/forge instances safely.
   Use separate Git worktrees for parallel forge workers; escalate tier via --tier when needed.
-  Verify handoffs and Gauge approval before reporting done. Stop.
+  Reconcile existing attempts and check readiness before dispatch or review.
+  Use recorded evidence for unchanged inputs. Report blockers and continue eligible independent work.
+  Verify the handoffs and approval required by the route before reporting done. Stop.
 writes_scope: projects/
