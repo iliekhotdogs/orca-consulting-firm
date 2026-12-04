@@ -18,11 +18,11 @@ All normative rules live in **[`RULES.md`](RULES.md)**. Bot profiles live in **`
 | --- | --- | --- |
 | **Atlas** | codex, deep | Grills open decisions, writes `BRIEF.md` + `FISHBONE.json`, starts workers, closes jobs, integrates, delivers. Small tasks itself. |
 | **Forge** | codex, balanced | Code, tests, Python analysis, frontend + browser evidence. Skills: `tdd`, `incremental-implementation`, `ponytail`, `browser-testing-with-devtools`. |
-| **Scout** | claude, fast | Primary-source research into `artifacts/`. |
-| **Quill** | claude, balanced | Markdown deliverables. |
-| **Gauge** | claude, review | Fresh-context reviewer in three modes: `plan`, `diagnose`, `review`. Cross-vendor with Forge. |
+| **Scout** | Antigravity, fast | Primary-source research into `artifacts/`. |
+| **Quill** | Antigravity, balanced | Markdown deliverables. |
+| **Gauge** | Antigravity, review-xvendor | Fresh-context reviewer in three modes: `plan`, `diagnose`, `review`. Cross-vendor with Forge. |
 
-Every job runs as a **fresh** native Orca worker started from a work order. Roles are templates, so any role can run as several parallel instances. Persistent bot chats are for you, not for dispatch. Optional: `vex` red team.
+Every job runs as a **fresh** native Orca worker started from a work order. Check `agy models` for the configured Gemini IDs before launching Antigravity workers. The optional **Vex** red-team role uses Antigravity's deep tier.
 
 ## Quickstart
 

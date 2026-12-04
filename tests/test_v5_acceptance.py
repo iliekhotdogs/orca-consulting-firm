@@ -57,14 +57,18 @@ class TestV5Acceptance(unittest.TestCase):
         self.assertIsNone(raw_line["tokens_out"])
         self.assertEqual(raw_line["dispatches"], 0)
 
-    def test_v5_02_scoped_dispatch_tools_mcp_budget_and_trust_fail_fast(self):
-        """V5-02: scout/quill/gauge dispatch scopes tools/MCP, logs context budget, and fails fast on trust prompt."""
+    def test_v5_02_dispatch_reports_scope_and_budget_and_fails_fast_on_trust(self):
         ws = self.root / "ws-dispatch"
         ws.mkdir()
         wo = ws / "work-order.md"
         wo.write_text("# Work Order FB-01\nCollect sources.\n", encoding="utf-8")
 
-        for bot_name in ("scout", "quill", "gauge"):
+        for bot_name, model in {
+            "scout": "gemini-4-hydrogen-medium",
+            "quill": "gemini-4-carbon-medium",
+            "gauge": "gemini-4-neon-high",
+            "vex": "gemini-4-neon-high",
+        }.items():
             res = run_atlas([
                 "dispatch", bot_name,
                 "--workspace", str(ws),
@@ -76,14 +80,12 @@ class TestV5Acceptance(unittest.TestCase):
             d = json.loads(res.stdout)
             self.assertEqual(d["context_budget"]["mcp_count"], 0)
             self.assertGreater(d["context_budget"]["injected_file_bytes"], 0)
-            if bot_name == "scout":
-                self.assertIn("--disallowedTools", d["scoped_cli"])
-                self.assertIn("Edit", d["scoped_cli"])
-                self.assertIn("--strict-mcp-config", d["scoped_cli"])
-            elif bot_name == "gauge":
-                # v6: Gauge runs on claude to review codex-built work cross-vendor.
-                self.assertEqual(d["agent"], "claude")
-                self.assertIn("claude", d["scoped_cli"])
+            self.assertEqual(d["agent"], "antigravity")
+            self.assertEqual(d["model"], model)
+            self.assertEqual(d["unenforced"], ["tools", "mcp"])
+            self.assertEqual(d["scoped_cli"], "")
+            cmd = d["orca_commands"][0]
+            self.assertEqual(cmd[cmd.index("--model") + 1], model)
 
         # Simulate Orca returning agent-trust-workspace -> dispatch must fail fast (exit 2)
         fake_bin = self.root / "fake_orca"
@@ -103,9 +105,9 @@ class TestV5Acceptance(unittest.TestCase):
         )
         orca_script.chmod(orca_script.stat().st_mode | stat.S_IEXEC)
         trust_env = os.environ.copy()
-        trust_env.update({"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}", "ORCA_CLI_COMMAND": str(orca_script)})
+        trust_env.update({"ORCA_CLI_COMMAND": str(orca_script)})
         res_trust = run_atlas(
-            ["dispatch", "scout", "--workspace", str(ws), "--job", "FB-TRUST"],
+            ["dispatch", "forge", "--workspace", str(ws), "--job", "FB-TRUST"],
             env=trust_env,
         )
         self.assertEqual(res_trust.returncode, 2)

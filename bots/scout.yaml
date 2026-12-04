@@ -1,6 +1,6 @@
 name: scout
 role: Researcher; gathers primary sources and citations under artifacts/.
-agent: claude
+agent: antigravity
 model: fast
 tools:
   allow: [Read, Glob, Grep, WebSearch, WebFetch, Write(artifacts/**)]

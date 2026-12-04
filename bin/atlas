@@ -1491,7 +1491,7 @@ def cmd_dispatch(args) -> int:
                 receipt["error"] = "agent-trust-workspace"
                 atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
                 print(
-                    f"BLOCKED (agent-trust-workspace): Pre-trust workspace '{workspace}' once by hand in Claude Code before dispatching.",
+                    f"BLOCKED (agent-trust-workspace): Trust workspace '{workspace}' in {plan['agent']} before dispatching.",
                     file=sys.stderr,
                 )
                 if coordinator:
@@ -1530,19 +1530,9 @@ def cmd_dispatch(args) -> int:
         else:
             rc = 2
     else:
-        ws_cmd = [
-            orca, "orchestration", "worker-start",
-            "--environment", "local",
-            "--agent", plan["agent"],
-            "--worktree", worktree_sel,
-            "--spec-file", plan["generated_files"]["prompt"],
-            "--task-title", f"{plan['bot']} {args.job or ''}".strip(),
-            "--json",
-        ]
-        if args.task_id:
-            ws_cmd.extend(["--task", args.task_id])
-        if args.run_id:
-            ws_cmd.extend(["--run", args.run_id])
+        ws_cmd = plan["orca_commands"][0].copy()
+        ws_cmd[0] = orca
+        ws_cmd[ws_cmd.index("--worktree") + 1] = worktree_sel
         ws_res = run_cmd(ws_cmd)
         raw_orca["worker_start"] = {"rc": ws_res.returncode, "stdout": ws_res.stdout.strip(), "stderr": ws_res.stderr.strip()}
         rc = ws_res.returncode
@@ -1745,6 +1735,14 @@ def cmd_invoke(args) -> int:
             print(f"[Small route — current session, 0 new Orca sessions, 0 files created]\n{prompt}")
         return 0
 
+    model = None
+    if args.agent == "antigravity":
+        tier = bots.load_all_bots(KIT_ROOT)["atlas"]["model"]
+        model = bots.resolve_model(bots.load_models(KIT_ROOT), tier, args.agent)
+        if not model:
+            print(f"ERROR: Model tier '{tier}' is not mapped for agent '{args.agent}' in models.yaml", file=sys.stderr)
+            return 2
+
     workspace.mkdir(parents=True, exist_ok=True)
     orca = resolve_orca_bin()
     worktree_sel = resolve_orca_worktree(orca, workspace, getattr(args, "worktree", None) or "")
@@ -1779,6 +1777,9 @@ def cmd_invoke(args) -> int:
             cmd.extend(["--surface", args.surface])
         if args.focus:
             cmd.append("--focus")
+
+    if model:
+        cmd.extend(["--model", model])
 
     res = run_cmd(cmd)
     wall_s = time.monotonic() - t0
@@ -2039,7 +2040,7 @@ def main() -> int:
     p_run.add_argument("--workspace", default=".", help="Target workspace directory")
     p_run.add_argument("--worktree", help="Explicit Orca worktree selector")
     p_run.add_argument("--project", help="Explicit project ID to resume or target")
-    p_run.add_argument("--agent", default="claude", help="Orca agent ID")
+    p_run.add_argument("--agent", default="codex", help="Orca agent ID (default: codex)")
     p_run.add_argument("--workflow", default="auto", choices=["auto", "small", "focused", "big", "start", "resume", "execute", "coordinate", "review"])
     p_run.add_argument("--mode", default="launch", choices=["launch", "worker"])
     p_run.add_argument("--surface", choices=["chat", "terminal"])

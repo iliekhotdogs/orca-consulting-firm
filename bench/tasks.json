@@ -22,8 +22,8 @@
     {
       "id": "S-04",
       "route": "Small",
-      "title": "Verify scout scoped dispatch dry-run blocks Edit and loads 0 MCP servers",
-      "check": "python3 -c \"import json, subprocess, sys; d = json.loads(subprocess.check_output([sys.executable, 'bin/atlas', 'dispatch', 'scout', '--dry-run', '--json'], text=True)); assert d['context_budget']['mcp_count'] == 0 and 'Edit' in d['scoped_cli']\""
+      "title": "Verify Scout passes an explicit Gemini model to Orca and reports tool and MCP scope",
+      "check": "python3 -c \"import json, subprocess, sys; d = json.loads(subprocess.check_output([sys.executable, 'bin/atlas', 'dispatch', 'scout', '--dry-run', '--json'], text=True)); cmd = d['orca_commands'][0]; assert cmd[cmd.index('--model') + 1] == 'gemini-4-hydrogen-medium' and d['unenforced'] == ['tools', 'mcp']\""
     },
     {
       "id": "S-05",
@@ -61,11 +61,11 @@
     {
       "id": "B-04",
       "route": "Big",
-      "title": "Verify cross-vendor Gauge dispatch generates Codex read-only/qa-scoped command",
+      "title": "Verify Gauge uses Gemini for Codex work and Codex for a Gemini Forge override",
       "bots": ["atlas", "gauge"],
       "expected_dispatches": 1,
       "expected_files_created": 1,
-      "check": "python3 -c \"import json, subprocess, sys; d = json.loads(subprocess.check_output([sys.executable, 'bin/atlas', 'dispatch', 'gauge', '--dry-run', '--json'], text=True)); assert d['agent'] == 'codex' and 'codex' in d['scoped_cli']\""
+      "check": "python3 -m unittest discover -s tests -p test_v6_wave.py"
     },
     {
       "id": "B-05",

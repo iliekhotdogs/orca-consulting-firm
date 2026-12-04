@@ -402,7 +402,7 @@ def build_scoped_launch(
         raise ValueError(f"Unknown bot profile: {bot_name}")
     prof = profiles[bot_name]
     models_cfg = load_models(kit_root)
-    agent = str(prof.get("agent") or "claude")
+    agent = str(prof.get("agent") or "antigravity")
     tier = model_tier.strip() if model_tier and model_tier.strip() else str(prof.get("model") or "balanced")
     resolved_model = resolve_model(models_cfg, tier, agent)
     if resolved_model is None:
@@ -552,12 +552,15 @@ def build_scoped_launch(
             "--environment", "local",
             "--agent", agent,
             "--worktree", wt,
-            "--spec-file", str(prompt_file),
             "--task-title", title,
             "--json",
         ]
+        if agent == "antigravity":
+            ws_cmd.extend(["--model", resolved_model])
         if task_id:
             ws_cmd.extend(["--task", task_id])
+        else:
+            ws_cmd.extend(["--spec-file", str(prompt_file)])
         if run_id:
             ws_cmd.extend(["--run", run_id])
         orca_commands.append(ws_cmd)

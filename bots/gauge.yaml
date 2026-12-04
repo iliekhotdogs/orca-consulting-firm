@@ -1,6 +1,6 @@
 name: gauge
 role: Fresh-context reviewer; plan check, stuck-job diagnosis, and final delta review.
-agent: claude
+agent: antigravity
 model: review-xvendor
 fresh_context: true
 tools:

@@ -1,6 +1,6 @@
 name: quill
 role: Writer; drafts and edits Markdown deliverables (*.md only).
-agent: claude
+agent: antigravity
 model: balanced
 tools:
   allow: [Read, Glob, Grep, Edit(*.md), Write(*.md)]

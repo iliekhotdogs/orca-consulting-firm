@@ -91,13 +91,17 @@ class TestV6Wave(unittest.TestCase):
         res = json.loads(r.stdout)
         started = {s["job"]: s for s in res["results"]}
         self.assertEqual(set(started), {"FB-01", "FB-02", "FB-03"})  # FB-04 waits on its needs
-        # Two parallel Forge jobs get their own worktrees of the target repo; Quill runs in the repo on claude.
+        # Parallel Forge jobs use separate worktrees. Quill starts in the target repo.
         self.assertEqual(started["FB-01"]["worktree"][:4], ["--worktree", "new-top-level", "--repo", f"path:{self.repo}"])
         self.assertEqual(started["FB-01"]["agent"], "codex")
         self.assertEqual(started["FB-03"]["worktree"], ["--worktree", f"path:{self.repo}"])
-        self.assertEqual(started["FB-03"]["agent"], "claude")
+        self.assertEqual(started["FB-03"]["agent"], "antigravity")
+        self.assertEqual(started["FB-03"]["model"], "gemini-4-carbon-medium")
         self.assertEqual(started["FB-01"]["dispatch"], "ctx_fb-01")
         self.assertEqual(len(self.calls()), 3)
+        quill = next(call for call in self.calls() if call[call.index("--task-title") + 1] == "FB-03")
+        self.assertEqual(quill[quill.index("--model") + 1], "gemini-4-carbon-medium")
+        self.assertNotIn("--effort", quill)
 
         # Re-running the wave starts nothing new (idempotent; no double spend).
         r = self.atlas("wave", str(self.project), "--json")
@@ -139,6 +143,62 @@ class TestV6Wave(unittest.TestCase):
         res = json.loads(self.atlas("wave", str(self.project), "--json").stdout)
         self.assertIn("FB-02", dict(res["skipped"]))
         self.assertNotIn("FB-02", {s["job"] for s in res["results"]})
+
+    def test_wave_resolves_models_from_roles_and_forge_override(self):
+        board = json.loads((self.project / "FISHBONE.json").read_text())
+        board["jobs"][0]["agent"] = "antigravity"
+        board["jobs"][1]["owner"] = "Scout"
+        board["jobs"][2]["owner"] = "Gauge"
+        (self.project / "FISHBONE.json").write_text(json.dumps(board))
+
+        result = self.atlas("wave", str(self.project), "--dry-run", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        commands = json.loads(result.stdout)["commands"]
+        self.assertEqual(
+            {cmd[cmd.index("--task-title") + 1]: (
+                cmd[cmd.index("--agent") + 1], cmd[cmd.index("--model") + 1]
+            ) for cmd in commands},
+            {
+                "FB-01": ("antigravity", "gemini-4-carbon-medium"),
+                "FB-02": ("antigravity", "gemini-4-hydrogen-medium"),
+                "FB-03": ("antigravity", "gemini-4-neon-high"),
+            },
+        )
+        self.assertEqual(self.calls(), [])
+
+    def test_atlas_worker_defaults_to_codex(self):
+        result = self.atlas("run", "Coordinate this job", "--workspace", str(self.repo),
+                            "--worktree", f"path:{self.repo}", "--mode", "worker")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        worker, = self.calls()
+        self.assertEqual(worker[worker.index("--agent") + 1], "codex")
+
+    def test_wave_gauge_review_of_gemini_override_uses_codex(self):
+        board_path = self.project / "FISHBONE.json"
+        board = json.loads(board_path.read_text())
+        forge = board["jobs"][0]
+        forge["agent"] = "antigravity"
+        board["jobs"][2].update(owner="Gauge", needs={forge["id"]: "Review this delta."})
+        board_path.write_text(json.dumps(board))
+        started = self.atlas("wave", str(self.project), "--job", forge["id"])
+        self.assertEqual(started.returncode, 0, started.stderr)
+
+        (self.project / "artifacts").mkdir()
+        (self.project / forge["outputs"][0]).write_text("Gemini-authored change")
+        (self.project / "handoffs").mkdir()
+        (self.project / "handoffs" / "HANDOFF-FB-01.md").write_text(fill_handoff("FB-01", forge["outputs"]))
+        evidence = self.project / "verification" / "evidence" / "FB-01.md"
+        evidence.parent.mkdir(parents=True)
+        evidence.write_text("Check: pytest -q\nObserved: 3 passed\nResult: PASS\n")
+        closed = self.atlas("fishbone", "close", str(self.project), forge["id"])
+        self.assertEqual(closed.returncode, 0, closed.stderr)
+
+        review = self.atlas("wave", str(self.project), "--job", "FB-03", "--json")
+        self.assertEqual(review.returncode, 0, review.stderr)
+        builder, reviewer = self.calls()
+        self.assertEqual(builder[builder.index("--model") + 1], "gemini-4-carbon-medium")
+        self.assertEqual(reviewer[reviewer.index("--agent") + 1], "codex")
+        self.assertNotIn("--model", reviewer)
 
 
 if __name__ == "__main__":

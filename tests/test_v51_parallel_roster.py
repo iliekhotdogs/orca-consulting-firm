@@ -128,7 +128,7 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         (kit / "bots").mkdir()
         # Dispatch uses a spec file for agents without a scoped terminal launch.
         (kit / "bots" / "forge.yaml").write_text(
-            "name: forge\nagent: gemini\nmodel: balanced\nprompt: |\n  Read the handoff.\n",
+            "name: forge\nagent: antigravity\nmodel: balanced\nprompt: |\n  Read the handoff.\n",
             encoding="utf-8",
         )
 
@@ -165,6 +165,9 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         argv = json.loads(calls[0])
         self.assertEqual(argv[:2], ["orchestration", "worker-start"])
+        self.assertEqual(argv[argv.index("--agent") + 1], "antigravity")
+        self.assertEqual(argv[argv.index("--model") + 1], "gemini-4-carbon-medium")
+        self.assertNotIn("--effort", argv)
         self.assertEqual([arg for arg in argv if arg in {"--task", "--spec", "--spec-file"}], ["--spec-file"])
         self.assertEqual(
             (self.root / "received-spec.md").read_bytes(),

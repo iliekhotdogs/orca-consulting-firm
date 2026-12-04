@@ -17,6 +17,7 @@ def plan_wave(project: Path, kit_root: Path, only=None, retry=False):
     state = fishbone.inspect(project)
     profiles = bots.load_all_bots(kit_root, include_optional=True)
     models = bots.load_models(kit_root)
+    jobs = {job["id"]: job for job in state["jobs"]}
     ledger_path = project / LEDGER
     started = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.is_file() else {}
     starts, skipped = [], []
@@ -37,9 +38,20 @@ def plan_wave(project: Path, kit_root: Path, only=None, retry=False):
             skipped.append((ident, f"unknown role '{role}'"))
         else:
             prof = profiles[role]
-            agent = job.get("agent") or prof.get("agent", "claude")
-            starts.append({"job": ident, "role": role, "agent": agent,
-                           "model": bots.resolve_model(models, prof.get("model", ""), agent) if agent == "claude" else None})
+            agent = job.get("agent") or prof.get("agent") or "antigravity"
+            if role == "gauge" and not job.get("agent") and any(
+                jobs[need]["owner"].strip().lower() == "forge"
+                and (started.get(need, {}).get("agent") or jobs[need].get("agent")) == "antigravity"
+                for need in job["needs"]
+            ):
+                agent = "codex"
+            model = None
+            if agent in {"antigravity", "claude"}:
+                tier = prof.get("model") or "balanced"
+                model = bots.resolve_model(models, tier, agent)
+                if agent == "antigravity" and not model:
+                    raise ValueError(f"{ident}: model tier '{tier}' is not mapped for agent '{agent}' in models.yaml")
+            starts.append({"job": ident, "role": role, "agent": agent, "model": model})
     starts = starts[:MAX_WAVE]
     # Parallel Forge jobs share a repo: give each its own child worktree; a lone builder works in place.
     # Resolve the target repo from the project dir, not the coordinator's cwd (a bot chat's cwd is its home folder).
