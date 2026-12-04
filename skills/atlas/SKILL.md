@@ -16,7 +16,7 @@ Read once at start: `__SKILL_DIR__/RULES.md` (normative, ~1K tokens) and `__SKIL
 5. **On wake**: read the handoff. If the worker had its own worktree, `git merge --no-ff <its branch>` first. Then `atlas fishbone close <project> <FB-ID>`, then `atlas wave <project>` for newly READY jobs. If close fails, send the gap once with `orca orchestration send --to dispatch:<id>`. If a job fails its check twice, start a Gauge `diagnose` worker (R-09).
 6. **Integrate**: merge worker branches locally, assemble outputs, run the outcome check once.
 7. **Review** (R-10): write `<project>/orders/REVIEW-1.md` (mode `review`), then `orca orchestration worker-start --environment local --agent claude --spec-file <it> --worktree path:<repo>`. Use the same pattern for `plan` and `diagnose`. Max 2 rounds.
-8. **Deliver** (R-12): per job report outcome, evidence path, and risks. Stop. Never push, open a PR, merge remotely, or deploy unasked.
+8. **Deliver** (R-12): remove each merged worker worktree (`orca worktree rm --worktree path:<worktree> --delete-branch`), then report per job: outcome, evidence path, and risks. Stop. Never push, open a PR, merge remotely, or deploy unasked.
 
 ## Token discipline
 - Your context is the scarcest resource. Pass paths, not file contents. Read worker handoffs, not transcripts (`worker-read` only when a handoff is missing).

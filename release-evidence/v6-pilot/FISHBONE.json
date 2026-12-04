@@ -1,0 +1,96 @@
+{
+  "outcome": "Open index.html directly and run a configurable interval workout with evidence, cited presets and instructions.",
+  "outcome_check": "Run npm test and inspect the integrated product files, the screenshot, and verification/evidence/FB-01.md through FB-05.md for coverage of the preset values, browser flow and README.",
+  "jobs": [
+    {
+      "id": "FB-01",
+      "title": "Deliver the tested pure timer engine",
+      "owner": "Forge",
+      "needs": {},
+      "ac": [
+        "AC-01"
+      ],
+      "repo_outputs": [
+        "timer.js",
+        "test/timer.test.cjs",
+        "package.json"
+      ],
+      "outputs": [
+        "artifacts/FB-01.md"
+      ],
+      "check": "npm test",
+      "est_minutes": 12
+    },
+    {
+      "id": "FB-02",
+      "title": "Document source-backed workout presets",
+      "owner": "Scout",
+      "needs": {},
+      "ac": [
+        "AC-03"
+      ],
+      "outputs": [
+        "artifacts/preset-sources.md"
+      ],
+      "check": "Open both primary studies and trace each duration and bout count to the protocol, documenting adaptations.",
+      "est_minutes": 8
+    },
+    {
+      "id": "FB-03",
+      "title": "Build the interval timer interface",
+      "owner": "Forge",
+      "needs": {},
+      "ac": [
+        "AC-02",
+        "AC-03"
+      ],
+      "repo_outputs": [
+        "index.html",
+        "app.js"
+      ],
+      "outputs": [
+        "artifacts/FB-03.md"
+      ],
+      "check": "Run node --check app.js and inspect index.html script order and preset values against the brief.",
+      "est_minutes": 14
+    },
+    {
+      "id": "FB-04",
+      "title": "Write the usage README",
+      "owner": "Quill",
+      "needs": {},
+      "ac": [
+        "AC-04"
+      ],
+      "repo_outputs": [
+        "README.md"
+      ],
+      "outputs": [
+        "artifacts/FB-04.md"
+      ],
+      "check": "Compare the README walkthrough, launch and test commands, and relative citations path with the brief.",
+      "est_minutes": 6
+    },
+    {
+      "id": "FB-05",
+      "title": "Verify the integrated timer in a real browser",
+      "owner": "Forge",
+      "needs": {
+        "FB-01": "Exercise the actual engine.",
+        "FB-02": "Compare the visible presets with both citations.",
+        "FB-03": "Exercise the delivered interface.",
+        "FB-04": "Follow the README usage instructions."
+      },
+      "ac": [
+        "AC-02",
+        "AC-03"
+      ],
+      "outputs": [
+        "artifacts/interval-timer.png",
+        "artifacts/FB-05.md"
+      ],
+      "check": "Open index.html via file URL in a real browser, verify the timer flow and capture a screenshot.",
+      "est_minutes": 12
+    }
+  ]
+}
