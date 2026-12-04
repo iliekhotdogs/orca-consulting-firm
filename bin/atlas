@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 import atlas_bots as bots
 import atlas_fishbone as fishbone
+import atlas_forge_merge as forge_merge
 import atlas_metrics as metrics
 import atlas_wave as wave
 from atlas_io import atomic_write_json, locked_update_json
@@ -1574,8 +1575,8 @@ def cmd_wave(args) -> int:
     project_dir = Path(args.project_dir).resolve()
     try:
         res = wave.run_wave(project_dir, KIT_ROOT, resolve_orca_bin(), only=args.job or None,
-                            retry=args.retry, dry_run=args.dry_run)
-    except (OSError, ValueError) as error:
+                            retry=args.retry, dry_run=args.dry_run, item=args.item)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
     if args.json:
@@ -1586,17 +1587,19 @@ def cmd_wave(args) -> int:
         if res["dry_run"]:
             for cmd in res["commands"]:
                 print("would run: " + " ".join(cmd))
+        for row in res["observed"]:
+            print(f"observed  {row['job']} {row['dispatch']} {row['outcome']} ({row['liveness']})")
+        for job, reason in res["blockers"]:
+            print(f"blocked  {job}: {reason}")
         for r in res["results"]:
-            state = "started" if r["exit"] == 0 else f"FAILED exit {r['exit']}"
-            print(f"{state}  {r['job']} ({r['role']}/{r['agent']}) dispatch={r['dispatch']}")
-            if r["exit"] != 0:
+            print(f"{r['state']}  {r['job']} ({r['role']}/{r['agent']}) dispatch={r['dispatch']}")
+            if r.get("blocker"):
                 print(f"  stderr: {r['stderr']}\n  receipt: {r['receipt']}")
-                print("  Do not re-run blindly: read the receipt, then `orca orchestration worker-list --environment local`.")
         if not res["starts"]:
             print("Nothing to start.")
         elif not res["dry_run"]:
-            print("End your turn now; Orca wakes you on worker_done.")
-    return 0 if all(r["exit"] == 0 for r in res["results"]) else 1
+            print("Orca wakes the bound coordinator on worker_done.")
+    return 1 if res["blockers"] else 0
 
 
 def cmd_metrics(args) -> int:
@@ -1863,7 +1866,7 @@ def main() -> int:
     known_subcommands = {
         "doctor", "init", "projects", "status",
         "verify-approval", "verify-handoff", "reconcile", "check-ci",
-        "fishbone", "bots", "dispatch", "wave", "metrics", "bench", "intake", "run", "coordinate",
+        "fishbone", "bots", "dispatch", "wave", "forge-merge", "metrics", "bench", "intake", "run", "coordinate",
     }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
@@ -1986,10 +1989,13 @@ def main() -> int:
     p_wave = sub.add_parser("wave", help="Start every READY Fishbone job as a fresh parallel Orca worker (max 4)")
     p_wave.add_argument("project_dir")
     p_wave.add_argument("--job", action="append", help="Limit to these job IDs (repeatable)")
-    p_wave.add_argument("--retry", action="store_true", help="Restart jobs already recorded in .atlas/wave.json (check worker-list first)")
+    p_wave.add_argument("--retry", action="store_true", help="Retry proven failed or stopped attempts; unresolved identities remain blocked")
+    p_wave.add_argument("--item", type=int, help="Link each start to this bot item from its bot chat")
     p_wave.add_argument("--dry-run", action="store_true")
     p_wave.add_argument("--json", action="store_true")
     p_wave.set_defaults(func=cmd_wave)
+
+    forge_merge.configure_parser(sub.add_parser("forge-merge", help="Plan and verify a local Forge reconciliation"))
 
     p_met = sub.add_parser("metrics", help="Print median and p90 metrics per route from .atlas/metrics.jsonl")
     p_met.add_argument("--workspace", default=".", help="Workspace directory")

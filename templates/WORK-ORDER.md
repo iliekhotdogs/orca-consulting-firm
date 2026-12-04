@@ -1,7 +1,19 @@
 # Work order <FB-ID> — <one-line outcome>
 
-Role: read `<kit_root>/bots/<role>.yaml` and follow its prompt. Use the skills it lists when they fit.
+Role: read `<kit_root>/bots/<role>.yaml` and follow its prompt.
 Mode (Gauge only): plan | diagnose | review
+
+<!-- Atlas: Select the fewest skills the job needs. Use the role's skill list as
+     suggestions and include skills required by repo guidance or explicit request.
+     Confirm availability from the target runtime's advertised skills or skill
+     directories verified as visible to that runtime. Omit unverified or missing
+     optional skills. If a required skill is known to be missing, report
+     `Missing required skill: <name>` as a dependency blocker. For an unverified
+     requirement, include its name so the launched worker can check it. Use
+     `Skills: none` when the job needs no specialist skill. -->
+Skills: <none, or list selected skill names/paths as Required or Optional>
+
+Before implementation, verify the listed skills and any additional skills required by repo guidance or explicit request. Use the current runtime's advertised skills or a verified runtime-visible skill directory. Load the confirmed skills. Skip missing optional skills. If a required skill is unavailable, stop and report `Missing required skill: <name>` to Atlas.
 
 ## Goal and scope
 <2–4 lines: what changes and why. What must not change.>
