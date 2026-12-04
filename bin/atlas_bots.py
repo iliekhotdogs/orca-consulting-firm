@@ -382,6 +382,11 @@ def bot_supports_tool(profile: Dict[str, Any], required_tool: str) -> bool:
 # Scoped Launch Builder (§3.2)
 # ---------------------------------------------------------------------------
 
+def unenforced_launch_scope(agent: str) -> List[str]:
+    """Return the scopes that the legacy launcher cannot enforce for this agent."""
+    return [] if agent in {"claude", "codex"} else ["tools", "mcp"]
+
+
 def build_scoped_launch(
     kit_root: Path,
     bot_name: str,
@@ -402,7 +407,7 @@ def build_scoped_launch(
         raise ValueError(f"Unknown bot profile: {bot_name}")
     prof = profiles[bot_name]
     models_cfg = load_models(kit_root)
-    agent = str(prof.get("agent") or "claude")
+    agent = str(prof.get("agent") or "antigravity")
     tier = model_tier.strip() if model_tier and model_tier.strip() else str(prof.get("model") or "balanced")
     resolved_model = resolve_model(models_cfg, tier, agent)
     if resolved_model is None:
@@ -484,7 +489,7 @@ def build_scoped_launch(
     }
 
     # 5. Scoped agent CLI command
-    unenforced: List[str] = []
+    unenforced = unenforced_launch_scope(agent)
     builtin_tools = sorted({parse_tool_base(t) for t in allow_list if parse_tool_base(t)})
     wt = worktree or f"path:{workspace}"
     title = f"{bot_name} {job_id}".strip()
@@ -517,7 +522,6 @@ def build_scoped_launch(
         ]
         scoped_cmd = " ".join(shlex.quote(p) for p in cli_parts)
     else:
-        unenforced = ["tools", "mcp"]
         scoped_cmd = ""
 
     orca_commands: List[List[str]] = []
@@ -552,12 +556,15 @@ def build_scoped_launch(
             "--environment", "local",
             "--agent", agent,
             "--worktree", wt,
-            "--spec-file", str(prompt_file),
             "--task-title", title,
             "--json",
         ]
+        if agent == "antigravity":
+            ws_cmd.extend(["--model", resolved_model])
         if task_id:
             ws_cmd.extend(["--task", task_id])
+        else:
+            ws_cmd.extend(["--spec-file", str(prompt_file)])
         if run_id:
             ws_cmd.extend(["--run", run_id])
         orca_commands.append(ws_cmd)

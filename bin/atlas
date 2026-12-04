@@ -23,6 +23,7 @@ from typing import Dict, List, Optional, Tuple
 import atlas_bots as bots
 import atlas_fishbone as fishbone
 import atlas_metrics as metrics
+import atlas_wave as wave
 from atlas_io import atomic_write_json, locked_update_json
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
@@ -1405,8 +1406,8 @@ def cmd_dispatch(args) -> int:
                 f"mcp={cb['mcp_count']}, injected_bytes={cb['injected_file_bytes']}, "
                 f"brief={cb['brief_injected']}, fresh_qa={cb['fresh_context_enforced']}"
             )
-            if plan["unenforced"]:
-                print(f"  UNENFORCED: {','.join(plan['unenforced'])}")
+            if "notice" in receipt:
+                print(f"  {receipt['notice']}")
             for step in plan["orca_commands"]:
                 print(f"  $ {' '.join(step)}")
         return 0
@@ -1490,7 +1491,7 @@ def cmd_dispatch(args) -> int:
                 receipt["error"] = "agent-trust-workspace"
                 atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
                 print(
-                    f"BLOCKED (agent-trust-workspace): Pre-trust workspace '{workspace}' once by hand in Claude Code before dispatching.",
+                    f"BLOCKED (agent-trust-workspace): Trust workspace '{workspace}' in {plan['agent']} before dispatching.",
                     file=sys.stderr,
                 )
                 if coordinator:
@@ -1529,19 +1530,9 @@ def cmd_dispatch(args) -> int:
         else:
             rc = 2
     else:
-        ws_cmd = [
-            orca, "orchestration", "worker-start",
-            "--environment", "local",
-            "--agent", plan["agent"],
-            "--worktree", worktree_sel,
-            "--spec-file", plan["generated_files"]["prompt"],
-            "--task-title", f"{plan['bot']} {args.job or ''}".strip(),
-            "--json",
-        ]
-        if args.task_id:
-            ws_cmd.extend(["--task", args.task_id])
-        if args.run_id:
-            ws_cmd.extend(["--run", args.run_id])
+        ws_cmd = plan["orca_commands"][0].copy()
+        ws_cmd[0] = orca
+        ws_cmd[ws_cmd.index("--worktree") + 1] = worktree_sel
         ws_res = run_cmd(ws_cmd)
         raw_orca["worker_start"] = {"rc": ws_res.returncode, "stdout": ws_res.stdout.strip(), "stderr": ws_res.stderr.strip()}
         rc = ws_res.returncode
@@ -1574,7 +1565,38 @@ def cmd_dispatch(args) -> int:
             f"DISPATCHED [{plan['bot']}] rc={rc} | budget: prompt_tokens_est={cb['prompt_tokens_est']}, "
             f"tools={cb['tool_count']}, mcp={cb['mcp_count']}, injected_bytes={cb['injected_file_bytes']}"
         )
+        if "notice" in receipt:
+            print(f"  {receipt['notice']}")
     return rc
+
+
+def cmd_wave(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    try:
+        res = wave.run_wave(project_dir, KIT_ROOT, resolve_orca_bin(), only=args.job or None,
+                            retry=args.retry, dry_run=args.dry_run)
+    except (OSError, ValueError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        for ident, why in res["skipped"]:
+            print(f"skip  {ident}: {why}")
+        if res["dry_run"]:
+            for cmd in res["commands"]:
+                print("would run: " + " ".join(cmd))
+        for r in res["results"]:
+            state = "started" if r["exit"] == 0 else f"FAILED exit {r['exit']}"
+            print(f"{state}  {r['job']} ({r['role']}/{r['agent']}) dispatch={r['dispatch']}")
+            if r["exit"] != 0:
+                print(f"  stderr: {r['stderr']}\n  receipt: {r['receipt']}")
+                print("  Do not re-run blindly: read the receipt, then `orca orchestration worker-list --environment local`.")
+        if not res["starts"]:
+            print("Nothing to start.")
+        elif not res["dry_run"]:
+            print("End your turn now; Orca wakes you on worker_done.")
+    return 0 if all(r["exit"] == 0 for r in res["results"]) else 1
 
 
 def cmd_metrics(args) -> int:
@@ -1715,6 +1737,14 @@ def cmd_invoke(args) -> int:
             print(f"[Small route — current session, 0 new Orca sessions, 0 files created]\n{prompt}")
         return 0
 
+    model = None
+    if args.agent == "antigravity":
+        tier = bots.load_all_bots(KIT_ROOT)["atlas"]["model"]
+        model = bots.resolve_model(bots.load_models(KIT_ROOT), tier, args.agent)
+        if not model:
+            print(f"ERROR: Model tier '{tier}' is not mapped for agent '{args.agent}' in models.yaml", file=sys.stderr)
+            return 2
+
     workspace.mkdir(parents=True, exist_ok=True)
     orca = resolve_orca_bin()
     worktree_sel = resolve_orca_worktree(orca, workspace, getattr(args, "worktree", None) or "")
@@ -1749,6 +1779,9 @@ def cmd_invoke(args) -> int:
             cmd.extend(["--surface", args.surface])
         if args.focus:
             cmd.append("--focus")
+
+    if model:
+        cmd.extend(["--model", model])
 
     res = run_cmd(cmd)
     wall_s = time.monotonic() - t0
@@ -1830,7 +1863,7 @@ def main() -> int:
     known_subcommands = {
         "doctor", "init", "projects", "status",
         "verify-approval", "verify-handoff", "reconcile", "check-ci",
-        "fishbone", "bots", "dispatch", "metrics", "bench", "intake", "run", "coordinate",
+        "fishbone", "bots", "dispatch", "wave", "metrics", "bench", "intake", "run", "coordinate",
     }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
@@ -1950,6 +1983,14 @@ def main() -> int:
     p_disp.add_argument("--json", action="store_true")
     p_disp.set_defaults(func=cmd_dispatch)
 
+    p_wave = sub.add_parser("wave", help="Start every READY Fishbone job as a fresh parallel Orca worker (max 4)")
+    p_wave.add_argument("project_dir")
+    p_wave.add_argument("--job", action="append", help="Limit to these job IDs (repeatable)")
+    p_wave.add_argument("--retry", action="store_true", help="Restart jobs already recorded in .atlas/wave.json (check worker-list first)")
+    p_wave.add_argument("--dry-run", action="store_true")
+    p_wave.add_argument("--json", action="store_true")
+    p_wave.set_defaults(func=cmd_wave)
+
     p_met = sub.add_parser("metrics", help="Print median and p90 metrics per route from .atlas/metrics.jsonl")
     p_met.add_argument("--workspace", default=".", help="Workspace directory")
     p_met.add_argument("--json", action="store_true")
@@ -2001,7 +2042,7 @@ def main() -> int:
     p_run.add_argument("--workspace", default=".", help="Target workspace directory")
     p_run.add_argument("--worktree", help="Explicit Orca worktree selector")
     p_run.add_argument("--project", help="Explicit project ID to resume or target")
-    p_run.add_argument("--agent", default="claude", help="Orca agent ID")
+    p_run.add_argument("--agent", default="codex", help="Orca agent ID (default: codex)")
     p_run.add_argument("--workflow", default="auto", choices=["auto", "small", "focused", "big", "start", "resume", "execute", "coordinate", "review"])
     p_run.add_argument("--mode", default="launch", choices=["launch", "worker"])
     p_run.add_argument("--surface", choices=["chat", "terminal"])

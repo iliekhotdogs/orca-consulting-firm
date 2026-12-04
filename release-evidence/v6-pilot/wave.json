@@ -1,0 +1,27 @@
+{
+  "FB-01": {
+    "dispatch": "ctx_ff9135efddb9",
+    "agent": "codex",
+    "exit": 0
+  },
+  "FB-02": {
+    "dispatch": "ctx_9f63ad7337ec",
+    "agent": "claude",
+    "exit": 0
+  },
+  "FB-03": {
+    "dispatch": "ctx_bab1484d8ecb",
+    "agent": "codex",
+    "exit": 0
+  },
+  "FB-04": {
+    "dispatch": "ctx_41662de75d13",
+    "agent": "claude",
+    "exit": 0
+  },
+  "FB-05": {
+    "dispatch": "ctx_6ac72ce11dbe",
+    "agent": "codex",
+    "exit": 0
+  }
+}

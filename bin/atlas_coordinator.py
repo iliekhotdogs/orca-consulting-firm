@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
+import atlas_bots as bots
 import atlas_fishbone as fishbone
 from atlas_io import atomic_write_text, file_lock
 
@@ -54,12 +55,29 @@ class Coordinator:
             requires = job.get("requires", [])
             if not isinstance(requires, list) or any(not isinstance(gate, str) or gate not in GATES for gate in requires):
                 raise ValueError(f"{job['id']} requires must list known evidence gates")
+        self.validate_launch_scope(kit_root)
         self.binding = {
             "run_id": self.run_id,
             "candidate": self.candidate,
             "tasks": self.tasks,
             "plan_sha256": self.plan_digest(),
         }
+
+    def validate_launch_scope(self, kit_root):
+        profiles = bots.load_all_bots(kit_root, include_optional=True)
+        unsupported = []
+        for job_id, job in self.jobs.items():
+            owner = job["owner"].strip().lower()
+            if owner not in profiles:
+                raise ValueError(f"{job_id}: unknown bot profile '{owner}'")
+            agent = str(profiles[owner].get("agent") or "antigravity")
+            if bots.unenforced_launch_scope(agent):
+                unsupported.append(f"{job_id}: {owner} ({agent})")
+        if unsupported:
+            raise ValueError(
+                "atlas coordinate requires enforced tool and MCP scope for every job. "
+                "Use atlas wave for jobs with unenforced scope.\n" + "\n".join(unsupported)
+            )
 
     @staticmethod
     def valid_id(value):

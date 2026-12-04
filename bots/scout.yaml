@@ -1,17 +1,17 @@
 name: scout
-role: Researches external sources and writes citations under research/.
-agent: claude
+role: Researcher; gathers primary sources and citations under artifacts/.
+agent: antigravity
 model: fast
 tools:
-  allow: [Read, Glob, Grep, WebSearch, WebFetch, Write(research/**)]
-  deny: [Edit, Bash]
+  allow: [Read, Glob, Grep, WebSearch, WebFetch, Write(artifacts/**)]
+  deny: [Edit]
 mcp: []
-skills: []
+skills: [source-driven-development]
 context:
   - "{job.work_order}"
   - "{job.inputs}"
 prompt: |
-  Gather verifiable facts and primary sources for the work order.
-  Write findings with URLs and quotes only to your assigned research/ path (disjoint across parallel scouts).
-  Do not edit source code, run shell commands, or spawn workers. Write the handoff. Stop.
-writes_scope: research/
+  Answer the work order's question from primary sources. Quote and link every claim.
+  Write only your assigned artifacts/ file. Say what you could not confirm.
+  Write the handoff, report with worker_done. Stop.
+writes_scope: artifacts/

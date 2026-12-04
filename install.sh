@@ -22,7 +22,7 @@ SKILL_DEST="$HOME/.agents/skills/atlas"
 BIN_DEST="$HOME/.local/bin"
 ATLAS_LINK="$BIN_DEST/atlas"
 
-echo "Installing Orca Consulting Firm v5 from: $KIT_ROOT"
+echo "Installing Orca Consulting Firm v6 from: $KIT_ROOT"
 
 chmod +x "$KIT_ROOT/bin/atlas"
 
@@ -39,8 +39,9 @@ ln -s "$KIT_ROOT/bin/atlas" "$ATLAS_LINK"
 echo "  Linked CLI:      $ATLAS_LINK -> $KIT_ROOT/bin/atlas"
 
 # 2. Copy skill, rules, and bot profiles into ~/.agents/skills/atlas (no clone-path dependency)
-rm -rf "$SKILL_DEST/bots"
-mkdir -p "$SKILL_DEST/bots"
+rm -rf "$SKILL_DEST/bots" "$SKILL_DEST/templates"
+mkdir -p "$SKILL_DEST/bots" "$SKILL_DEST/templates"
+cp "$KIT_ROOT/templates/"* "$SKILL_DEST/templates/"
 cp "$KIT_ROOT/RULES.md" "$SKILL_DEST/RULES.md"
 cp "$KIT_ROOT/models.yaml" "$SKILL_DEST/models.yaml"
 cp "$KIT_ROOT/atlas.toml" "$SKILL_DEST/atlas.toml"
@@ -61,7 +62,7 @@ src, dst, skill_dir = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 text = src.read_text(encoding="utf-8").replace("__SKILL_DIR__", skill_dir)
 dst.write_text(text, encoding="utf-8")
 PY
-echo "  Installed skill: $SKILL_DEST/SKILL.md (with RULES.md, models.yaml, atlas.toml, bots/)"
+echo "  Installed skill: $SKILL_DEST/SKILL.md (with RULES.md, models.yaml, atlas.toml, bots/, templates/)"
 
 # 3. Check PATH
 if [[ ":$PATH:" != *":$BIN_DEST:"* ]]; then
@@ -75,4 +76,4 @@ echo "Running diagnostics (atlas doctor)..."
 "$KIT_ROOT/bin/atlas" doctor
 
 echo ""
-echo "Orca Consulting Firm v5 is installed and ready."
+echo "Orca Consulting Firm v6 is installed and ready."

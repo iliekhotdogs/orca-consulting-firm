@@ -32,7 +32,7 @@
     {
       "id": "FB-04",
       "title": "Assemble and verify the reviewer package",
-      "owner": "Helm",
+      "owner": "Atlas",
       "needs": {"FB-02": "Include the ranked sample.", "FB-03": "Include the walkthrough."},
       "ac": ["AC-01", "AC-02"],
       "outputs": ["FINAL_DELIVERABLE/pitch-ranking.md"],
