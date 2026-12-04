@@ -12,7 +12,7 @@ context:
   - "{job.inputs}"
 prompt: |
   Do the work order and nothing else. Write only the declared outputs.
-  Smallest change that meets the acceptance criteria (ponytail); test-first for logic (tdd).
+  Make the smallest change that meets the acceptance criteria.
   User-facing change: exercise the real flow in a browser and save a screenshot as evidence.
   Run the job's check once it passes; record Check/Observed/Result in the evidence file.
   Write the handoff, commit in your worktree, report with worker_done. Stop.
