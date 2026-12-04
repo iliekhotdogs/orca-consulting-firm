@@ -31,6 +31,16 @@ atlas verify-approval /path/to/repo/projects/2026-12-02-my-feature
 atlas metrics --workspace /path/to/repo
 ```
 
+Opt-in unattended progression is driven by a project coordinator. It can run as a supervised local process or as repeated scheduler-invoked ticks; it does not depend on this chat remaining open.
+
+```bash
+atlas coordinate status /path/to/repo/projects/<project-id> --json
+atlas coordinate tick /path/to/repo/projects/<project-id>
+atlas coordinate watch /path/to/repo/projects/<project-id> --interval 30
+```
+
+The project must bind its Fishbone jobs to exact native task IDs and a full Git candidate SHA in `COORDINATOR.json`. Live worker settlement and approval remain separate from local checks. See **[`docs/unattended-progression.md`](docs/unattended-progression.md)** for evidence and gate rules.
+
 ## End-to-End AI Workflow
 
 ```mermaid
@@ -76,3 +86,4 @@ flowchart TD
 - **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Module map and Orca 1.4.284 terminal-scoping topology.
 - **[`PRD.md`](PRD.md)** — v5 product goals and acceptance criteria (`V5-01`–`V5-08`).
 - **[`docs/fishbone.md`](docs/fishbone.md)** — Fishbone board schema and CLI usage.
+- **[`docs/unattended-progression.md`](docs/unattended-progression.md)** — Evidence boundaries and first-draft scope for durable unattended progression.

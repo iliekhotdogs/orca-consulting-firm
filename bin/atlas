@@ -6,8 +6,10 @@ interfaces (verified on Orca 1.4.284). See RULES.md for normative rules.
 """
 
 import argparse
+import contextlib
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -1266,7 +1268,7 @@ def cmd_bots(args) -> int:
     return 0
 
 
-def _mark_terminal_released(receipt_dir: Path, handle: str) -> None:
+def _mark_terminal_released(receipt_dir: Path, handle: str, *, settled: bool = False) -> None:
     if not handle or not receipt_dir.is_dir():
         return
     for rf in receipt_dir.glob("*.json"):
@@ -1274,8 +1276,9 @@ def _mark_terminal_released(receipt_dir: Path, handle: str) -> None:
             data = json.loads(rf.read_text(encoding="utf-8"))
         except Exception:
             continue
-        if isinstance(data, dict) and data.get("terminal_handle") == handle and not data.get("released"):
-            data["released"] = True
+        field = "coordinator_settled" if settled else "released"
+        if isinstance(data, dict) and data.get("terminal_handle") == handle and not data.get(field):
+            data[field] = True
             atomic_write_json(rf, data)
 
 
@@ -1293,6 +1296,7 @@ def _find_worktree_conflict(receipt_dir: Path, bot_name: str, worktree_sel: str,
             data.get("bot") == bot_name
             and not data.get("dry_run")
             and not data.get("released")
+            and not data.get("coordinator_settled")
             and not data.get("error")
             and (data.get("terminal_handle") or data.get("orca"))
             and data.get("launch_key") != launch_key
@@ -1332,7 +1336,7 @@ def cmd_dispatch(args) -> int:
             KIT_ROOT,
             args.bot,
             workspace,
-            job_id=args.job or "",
+            job_id=(f"{args.job}-{args.coordinator_attempt}" if getattr(args, "coordinator_attempt", None) else args.job or ""),
             brief=brief_path,
             work_order=work_order,
             inputs=input_paths,
@@ -1343,6 +1347,11 @@ def cmd_dispatch(args) -> int:
         )
     except ValueError as err:
         print(f"ERROR: {err}", file=sys.stderr)
+        return 2
+
+    coordinator = bool(getattr(args, "coordinator_attempt", None))
+    if coordinator and plan["unenforced"]:
+        print("ERROR: Coordinator requires enforced tool and MCP scope.", file=sys.stderr)
         return 2
 
     # Route file budget check (§4)
@@ -1429,12 +1438,16 @@ def cmd_dispatch(args) -> int:
             "--json",
             "--command", plan["scoped_cli"],
         ]
+        if coordinator:
+            create_cmd.extend(["--environment", "local"])
         c_res = run_cmd(create_cmd)
-        raw_orca["terminal_create"] = {"rc": c_res.returncode, "stdout": c_res.stdout.strip(), "stderr": c_res.stderr.strip()}
+        raw_orca["terminal_create"] = {"rc": c_res.returncode}
+        if not coordinator:
+            raw_orca["terminal_create"].update(stdout=c_res.stdout.strip(), stderr=c_res.stderr.strip())
         if c_res.returncode != 0:
             receipt["orca"] = raw_orca
             atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
-            print(c_res.stderr.strip() or c_res.stdout.strip(), file=sys.stderr)
+            print("ERROR: Orca terminal create failed" if coordinator else c_res.stderr.strip() or c_res.stdout.strip(), file=sys.stderr)
             return c_res.returncode
         handle = ""
         try:
@@ -1450,17 +1463,28 @@ def cmd_dispatch(args) -> int:
         receipt["terminal_handle"] = handle
 
         if handle:
-            wait_res = run_cmd([orca, "terminal", "wait", "--terminal", handle, "--for", "tui-idle", "--json"])
-            raw_orca["terminal_wait"] = {"rc": wait_res.returncode, "stdout": wait_res.stdout.strip(), "stderr": wait_res.stderr.strip()}
+            if coordinator:
+                args.coordinator_prepare(handle)
+            wait_cmd = [orca, "terminal", "wait", "--terminal", handle, "--for", "tui-idle", "--json"]
+            if coordinator:
+                wait_cmd.extend(["--environment", "local", "--timeout-ms", "30000"])
+            wait_res = run_cmd(wait_cmd)
+            raw_orca["terminal_wait"] = {"rc": wait_res.returncode}
+            if not coordinator:
+                raw_orca["terminal_wait"].update(stdout=wait_res.stdout.strip(), stderr=wait_res.stderr.strip())
             try:
                 w_json = json.loads(wait_res.stdout) if wait_res.stdout.strip() else {}
             except json.JSONDecodeError:
                 w_json = {}
-            blocked = (
-                w_json.get("result", {}).get("blockedReason")
-                or w_json.get("blockedReason")
-                or ""
-            )
+            if not isinstance(w_json, dict):
+                w_json = {}
+            wait_result = w_json.get("result") or {}
+            if not isinstance(wait_result, dict):
+                wait_result = {}
+            nested_wait = wait_result.get("wait")
+            if not isinstance(nested_wait, dict):
+                nested_wait = {}
+            blocked = nested_wait.get("blockedReason") or wait_result.get("blockedReason") or w_json.get("blockedReason")
             if blocked == "agent-trust-workspace":
                 receipt["orca"] = raw_orca
                 receipt["error"] = "agent-trust-workspace"
@@ -1469,7 +1493,21 @@ def cmd_dispatch(args) -> int:
                     f"BLOCKED (agent-trust-workspace): Pre-trust workspace '{workspace}' once by hand in Claude Code before dispatching.",
                     file=sys.stderr,
                 )
+                if coordinator:
+                    run_cmd([orca, "terminal", "close", "--environment", "local", "--terminal", handle, "--json"])
                 return 2
+
+            if coordinator:
+                # A successful wait response is evidence only if it explicitly confirms
+                # the requested condition; errors or blocked prompts are not readiness.
+                ready = (nested_wait or wait_result).get("satisfied") is True
+                if wait_res.returncode != 0 or w_json.get("ok") is not True or blocked or not ready:
+                    receipt["orca"] = raw_orca
+                    receipt["error"] = "readiness-unconfirmed"
+                    atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
+                    print(f"ERROR: scoped terminal {handle} readiness unconfirmed; inspect it before recovery", file=sys.stderr)
+                    run_cmd([orca, "terminal", "close", "--environment", "local", "--terminal", handle, "--json"])
+                    return 2
 
             ws_cmd = [
                 orca, "orchestration", "worker-start",
@@ -1481,8 +1519,12 @@ def cmd_dispatch(args) -> int:
                 ws_cmd.extend(["--task", args.task_id])
             if args.run_id:
                 ws_cmd.extend(["--run", args.run_id])
+            if coordinator:
+                ws_cmd.extend(["--timeout-ms", "60000"])
             ws_res = run_cmd(ws_cmd)
-            raw_orca["worker_start"] = {"rc": ws_res.returncode, "stdout": ws_res.stdout.strip(), "stderr": ws_res.stderr.strip()}
+            raw_orca["worker_start"] = {"rc": ws_res.returncode}
+            if not coordinator:
+                raw_orca["worker_start"].update(stdout=ws_res.stdout.strip(), stderr=ws_res.stderr.strip())
             rc = ws_res.returncode
         else:
             rc = 2
@@ -1755,11 +1797,40 @@ def cmd_bench(args) -> int:
     return bench.run_bench_cli(args, KIT_ROOT)
 
 
+def cmd_coordinate(args) -> int:
+    import atlas_coordinator as coordinator
+    from atlas_coordinator_orca import OrcaRuntime
+
+    def dispatch(dispatch_args):
+        # Dispatch's receipt belongs on disk. Coordinate owns its stdout format.
+        with contextlib.redirect_stdout(io.StringIO()):
+            return cmd_dispatch(dispatch_args)
+
+    def emit(view):
+        if args.json:
+            print(json.dumps(view, indent=2), flush=True)
+            return
+        print(f"Run {view['run_id']} is {view['execution']} at {view['candidate']}", flush=True)
+        if view["runtime_error"]:
+            print(f"  Orca: {view['runtime_error']}", flush=True)
+        for row in view["jobs"]:
+            worker = f", worker {row['worker_id']}" if row["worker_id"] else ""
+            print(f"  {row['id']} [{row['status']}] ({row['task_id']}{worker}): {row['reason']}", flush=True)
+        print(view["verification"], flush=True)
+
+    runtime = OrcaRuntime(run_cmd, resolve_orca_bin(), dispatch, _mark_terminal_released)
+    try:
+        return coordinator.run(args, runtime, KIT_ROOT, verify_handoff_file, emit)
+    except (ValueError, OSError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+
+
 def main() -> int:
     known_subcommands = {
         "doctor", "init", "projects", "status",
         "verify-approval", "verify-handoff", "reconcile", "check-ci",
-        "fishbone", "bots", "dispatch", "metrics", "bench", "intake", "run",
+        "fishbone", "bots", "dispatch", "metrics", "bench", "intake", "run", "coordinate",
     }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
@@ -1806,6 +1877,27 @@ def main() -> int:
     p_rec.add_argument("--retry-of", help="Predecessor dispatch ID for this retry marker")
     p_rec.add_argument("--json", action="store_true")
     p_rec.set_defaults(func=cmd_reconcile)
+
+    p_coord = sub.add_parser("coordinate", help="Advance an explicitly bound Fishbone plan")
+    coord_commands = p_coord.add_subparsers(dest="coordinate_command", required=True)
+    for name, help_text in [
+        ("tick", "Reconcile native results and advance eligible work"),
+        ("watch", "Repeat ticks from a persistent process"),
+        ("status", "Show saved execution and evidence status"),
+        ("cancel", "Stop launching jobs and request stop of owned workers"),
+        ("attest", "Record operator evidence for the exact bound candidate"),
+    ]:
+        command = coord_commands.add_parser(name, help=help_text)
+        command.add_argument("project_dir", help="Path to the bound Atlas project")
+        command.add_argument("--json", action="store_true", help="Emit JSON status")
+        if name == "watch":
+            command.add_argument("--interval", type=float, default=5, help="Seconds between reconciliations (1–60)")
+        if name == "attest":
+            from atlas_coordinator import GATES
+            command.add_argument("kind", choices=sorted(GATES))
+            command.add_argument("--candidate", required=True, help="Exact candidate SHA")
+            command.add_argument("--evidence", required=True, help="Project-relative evidence file")
+        command.set_defaults(func=cmd_coordinate)
 
     p_fishbone = sub.add_parser("fishbone", help="Inspect, lint, and verify Fishbone jobs")
     fishbone_commands = p_fishbone.add_subparsers(dest="fishbone_command", required=True)
