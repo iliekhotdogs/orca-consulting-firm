@@ -81,8 +81,9 @@ class TestV5Acceptance(unittest.TestCase):
                 self.assertIn("Edit", d["scoped_cli"])
                 self.assertIn("--strict-mcp-config", d["scoped_cli"])
             elif bot_name == "gauge":
-                self.assertEqual(d["agent"], "codex")
-                self.assertIn("codex", d["scoped_cli"])
+                # v6: Gauge runs on claude to review codex-built work cross-vendor.
+                self.assertEqual(d["agent"], "claude")
+                self.assertIn("claude", d["scoped_cli"])
 
         # Simulate Orca returning agent-trust-workspace -> dispatch must fail fast (exit 2)
         fake_bin = self.root / "fake_orca"
@@ -199,8 +200,9 @@ class TestV5Acceptance(unittest.TestCase):
             if rel == "RULES.md" or rel.startswith("release-evidence/") or rel.startswith("examples/"):
                 continue
             txt = md_file.read_text(encoding="utf-8", errors="replace")
-            found = set(re.findall(r"\bR-\d{2}\b", txt)) & rule_ids
-            self.assertEqual(found, set(), f"Duplicate rule IDs {found} found in {rel}")
+            # Citing a rule ID is fine; redefining one (`**R-NN (Title):**`) is a duplicate.
+            found = set(re.findall(r"\*\*(R-\d{2}) \(", txt)) & rule_ids
+            self.assertEqual(found, set(), f"Duplicate rule definitions {found} found in {rel}")
 
     def test_v5_bots_lint_catches_invalid_profiles(self):
         """atlas bots lint fails on >15 line prompt, unknown tool, unconfigured MCP, or duplicate profile."""

@@ -65,8 +65,8 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
     def test_adhoc_dispatches_without_job_get_unique_keys(self):
         ws = self.root / "ws-adhoc"
         ws.mkdir()
-        r1 = run_atlas(["dispatch", "grunt", "--workspace", str(ws), "--dry-run", "--json"])
-        r2 = run_atlas(["dispatch", "grunt", "--workspace", str(ws), "--dry-run", "--json"])
+        r1 = run_atlas(["dispatch", "scout", "--workspace", str(ws), "--dry-run", "--json"])
+        r2 = run_atlas(["dispatch", "scout", "--workspace", str(ws), "--dry-run", "--json"])
         self.assertEqual(r1.returncode, 0, r1.stderr)
         self.assertEqual(r2.returncode, 0, r2.stderr)
         d1 = json.loads(r1.stdout)
@@ -111,7 +111,7 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
         d_ok = json.loads(r_ok.stdout)
         self.assertEqual(d_ok["model_tier"], "deep")
-        self.assertEqual(d_ok["model"], "opus")
+        self.assertEqual(d_ok["model"], "gpt-5.3-codex")
 
         r_bad = run_atlas([
             "dispatch", "forge", "--workspace", str(ws),
@@ -217,18 +217,16 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         ], env=env)
         self.assertEqual(r3.returncode, 0, r3.stderr)
 
-    def test_lean_8_role_roster_and_flat_dispatch_lint_rule(self):
+    def test_lean_5_role_roster_and_flat_dispatch_lint_rule(self):
         r_list = run_atlas(["bots", "list", "--json"])
         self.assertEqual(r_list.returncode, 0, r_list.stderr)
         active = json.loads(r_list.stdout)
-        self.assertEqual(set(active.keys()), {"atlas", "forge", "gauge", "grunt", "ledger", "prism", "quill", "scout"})
+        self.assertEqual(set(active.keys()), {"atlas", "forge", "gauge", "quill", "scout"})
 
         r_all = run_atlas(["bots", "list", "--all", "--json"])
         self.assertEqual(r_all.returncode, 0, r_all.stderr)
         all_bots = json.loads(r_all.stdout)
-        self.assertIn("helm", all_bots)
         self.assertIn("vex", all_bots)
-        self.assertTrue(all_bots["helm"]["_optional"])
         self.assertTrue(all_bots["vex"]["_optional"])
 
         # Lint must reject a second active dispatcher

@@ -1,5 +1,7 @@
 # Unattended Progression Evidence Guide
 
+> **Legacy (v5).** v6 runs jobs through `atlas wave` and native worker wakes (RULES R-05–R-08). Use `atlas coordinate` and this guide only when RULES R-11 calls for hardened proof.
+
 This guide defines what a progression record can establish and what must remain blocked. Normative workflow rules remain in [`../RULES.md`](../RULES.md); this document records the evidence boundary for the first unattended-progression increment.
 
 ## Evidence classes

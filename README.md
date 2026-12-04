@@ -1,4 +1,4 @@
-# Orca Consulting Firm v5
+# Orca Consulting Firm v6
 
 Capability-scoped multi-agent workflow kit for [Orca](https://github.com/orca-cli) (`1.4.284+`).
 
@@ -12,78 +12,56 @@ All normative rules live in **[`RULES.md`](RULES.md)**. Bot profiles live in **`
 ./uninstall.sh        # remove ~/.local/bin/atlas and ~/.agents/skills/atlas
 ```
 
+## Roster (v6)
+
+| Role | Agent | Does |
+| --- | --- | --- |
+| **Atlas** | codex, deep | Grills open decisions, writes `BRIEF.md` + `FISHBONE.json`, starts workers, closes jobs, integrates, delivers. Small tasks itself. |
+| **Forge** | codex, balanced | Code, tests, Python analysis, frontend + browser evidence. Skills: `tdd`, `incremental-implementation`, `ponytail`, `browser-testing-with-devtools`. |
+| **Scout** | claude, fast | Primary-source research into `artifacts/`. |
+| **Quill** | claude, balanced | Markdown deliverables. |
+| **Gauge** | claude, review | Fresh-context reviewer in three modes: `plan`, `diagnose`, `review`. Cross-vendor with Forge. |
+
+Every job runs as a **fresh** native Orca worker started from a work order. Roles are templates, so any role can run as several parallel instances. Persistent bot chats are for you, not for dispatch. Optional: `vex` red team.
+
 ## Quickstart
 
 ```bash
-# Verify Orca runtime and bot profiles
-atlas doctor
-atlas bots lint
-
-# Small route: runs in current session (0 new Orca sessions, 0 files created)
-atlas "Fix the typo in README.md" --workspace /path/to/repo
-
-# Focused / Big route: plan with Fishbone, lint, dispatch scoped bots (including parallel same-bot instances), verify
-atlas init my-feature --goal "Build feature X" --route Big --ac "AC-01 check" --workspace /path/to/repo
-atlas fishbone lint /path/to/repo/projects/2026-12-02-my-feature
-atlas dispatch scout --workspace /path/to/repo --job FB-01 --brief /path/to/repo/projects/2026-12-02-my-feature/BRIEF.md --dry-run
-atlas dispatch forge --workspace /path/to/repo --job FB-02 --brief /path/to/repo/projects/2026-12-02-my-feature/BRIEF.md --tier deep --dry-run
-atlas verify-approval /path/to/repo/projects/2026-12-02-my-feature
-atlas metrics --workspace /path/to/repo
+./install.sh --force && atlas bots lint
+atlas init my-feature --goal "Build feature X" --route Big --ac "Users see X" --workspace /path/to/repo
+# Atlas writes FISHBONE.json and orders/<FB-ID>.md from templates/, then:
+atlas fishbone lint /path/to/repo/projects/<id>
+atlas wave /path/to/repo/projects/<id> --dry-run     # see what would start
+atlas wave /path/to/repo/projects/<id>               # start READY jobs in parallel; Orca wakes Atlas on worker_done
+atlas fishbone close /path/to/repo/projects/<id> FB-01
 ```
 
-Opt-in unattended progression is driven by a project coordinator. It can run as a supervised local process or as repeated scheduler-invoked ticks; it does not depend on this chat remaining open.
-
-```bash
-atlas coordinate status /path/to/repo/projects/<project-id> --json
-atlas coordinate tick /path/to/repo/projects/<project-id>
-atlas coordinate watch /path/to/repo/projects/<project-id> --interval 30
-```
-
-The project must bind its Fishbone jobs to exact native task IDs and a full Git candidate SHA in `COORDINATOR.json`. Live worker settlement and approval remain separate from local checks. See **[`docs/unattended-progression.md`](docs/unattended-progression.md)** for evidence and gate rules.
-
-## End-to-End AI Workflow
+## Workflow
 
 ```mermaid
 flowchart TD
-    U[User Request] --> A[Atlas reads bots/INDEX.md + RULES.md]
-    A --> R{Route Request}
-
-    R -->|Small: <=3 files, no open decision, 1 check| S1[Execute in current session]
-    S1 --> S2[Run 1-command check]
-    S2 --> M[Log metrics to .atlas/metrics.jsonl]
-    M --> Done[Report verified result]
-
-    R -->|Focused: 1 bot, 1 deliverable| F1[1-2 job FISHBONE.json + atlas fishbone lint]
-    R -->|Big: dependent jobs, open decisions, high stakes| B1[Grill on open decisions -> BRIEF.md + FISHBONE.json]
-    B1 --> B2[atlas fishbone lint: check job limits, tools, DAG width]
-
-    F1 --> D[atlas dispatch: scoped CLI in Orca terminal]
-    B2 --> D
-    D --> D1[orca terminal create --command scoped CLI]
-    D1 --> D2[orca terminal wait tui-idle / fail fast on trust prompt]
-    D2 --> D3[orca orchestration worker-start --terminal]
-    D3 --> W[Scoped Bot executes work order & writes handoff + evidence]
-    W --> V{atlas fishbone close}
-    V -->|Missing output or failed check| W2{Failed twice?}
-    W2 -->|No| D
-    W2 -->|Yes| B1
-    V -->|Verified receipt| More{More ready jobs?}
-    More -->|Yes| D
-    More -->|No| Fin[atlas fishbone finish: outcome receipt]
-
-    Fin --> G[Gauge cross-vendor review -> qa/REVIEW-round-N.md]
-    G --> VA{atlas verify-approval}
-    VA -->|CHANGES_REQUIRED / INVALIDATED| D
-    VA -->|ESCALATE_CIRCUIT_BREAKER| Esc[Escalate blocker + evidence to User]
-    VA -->|VALID| CI{Required CI?}
-    CI -->|Yes| CIC[atlas check-ci --candidate <sha>]
-    CIC -->|Pass| M
-    CI -->|No| M
+    U[Goal from owner] --> R{Route R-01}
+    R -->|Small| S[Atlas does it + one check] --> D[Deliver]
+    R -->|Focused / Big| G[One grill round R-02 -> BRIEF.md]
+    G --> P[FISHBONE.json + lint R-03]
+    P -->|Big| PC[Fresh Gauge: plan check R-04]
+    P -->|Focused| W
+    PC --> W[atlas wave: up to 4 fresh workers in parallel R-05..07]
+    W --> E[Atlas ends turn; Orca wakes it on worker_done]
+    E --> C{atlas fishbone close R-08}
+    C -->|pass| W
+    C -->|failed twice| DG[Fresh Gauge: diagnose R-09] --> P
+    C -->|all closed| I[Integrate + outcome check]
+    I --> RV[Fresh Gauge: delta review R-10, max 2 rounds]
+    RV -->|CHANGES_REQUIRED| W
+    RV -->|APPROVED| D
+    RV -->|ESCALATE| O[Owner decides]
 ```
 
 ## Documentation
-- **[`RULES.md`](RULES.md)** — Single normative source of truth (routing, budgets, bot scoping, Fishbone limits, approval & threat model, reconciliation, metrics).
+- **[`RULES.md`](RULES.md)** — 14 short normative rules.
 - **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Module map and Orca 1.4.284 terminal-scoping topology.
+- **[`PILOT.md`](PILOT.md)** — first live test of v6.
 - **[`PRD.md`](PRD.md)** — v5 product goals and acceptance criteria (`V5-01`–`V5-08`).
 - **[`docs/fishbone.md`](docs/fishbone.md)** — Fishbone board schema and CLI usage.
 - **[`docs/unattended-progression.md`](docs/unattended-progression.md)** — Evidence boundaries and first-draft scope for durable unattended progression.

@@ -1,22 +1,28 @@
 ---
 name: atlas
-description: Invoke Atlas, the Managing Partner entry point for Orca Consulting Firm v5. Routes requests as Small, Focused, or Big with capability-scoped bots and Fishbone job boards.
+description: Invoke Atlas, the coordinator for Orca Consulting Firm v6. Routes requests as Small, Focused, or Big, plans a Fishbone board, runs fresh parallel Orca workers (Forge, Scout, Quill, Gauge), and delivers verified local results.
 ---
 
-# Atlas — Orca Consulting Firm v5
+# Atlas — Orca Consulting Firm v6
 
-Read the installed normative rules and bot index before acting:
-- Rules: `__SKILL_DIR__/RULES.md`
-- Bot index: `__SKILL_DIR__/bots/INDEX.md`
+Read once at start: `__SKILL_DIR__/RULES.md` (normative, ~1K tokens) and `__SKILL_DIR__/bots/INDEX.md`. Load a role file (`__SKILL_DIR__/bots/<role>.yaml`) only when writing that role's work order. Templates live in `__SKILL_DIR__/templates/`.
 
-Key commands:
-- `atlas "<request>"` (Small runs in current session; use `--workflow focused|big` for Orca sessions)
-- `atlas fishbone lint <project_dir>` / `atlas fishbone show <project_dir>`
-- `atlas dispatch <bot> --workspace <ws> --job <FB-ID> [--brief BRIEF.md] [--tier deep|balanced|fast]`
-- `atlas verify-approval <project_dir>`
-- `atlas metrics --workspace <ws>`
+## Loop
 
-Operating defaults:
-- Flat 1-hop dispatch: Atlas owns intake, scoping, status, and all worker dispatches.
-- Parallelism: run cross-role (`forge` + `scout`) and same-role instances (`scout` × N; `forge` × N in separate Git worktrees) safely via job-keyed `.atlas/gen/<bot>-<job_id>.*`.
-- Context hygiene: pass `--brief BRIEF.md` to workers; `gauge` enforces fresh cross-vendor context automatically.
+1. **Route** (R-01). Small: do it, run one check, report. Stop.
+2. **Grill** (R-02): one round of numbered questions with your recommended answers. Write `BRIEF.md` via `atlas init <slug> --goal "…" --route Big --ac "…" --workspace <repo>`.
+3. **Plan** (R-03): write `FISHBONE.json` (template in `templates/`), run `atlas fishbone lint <project>`. Big: start one Gauge `plan` worker (R-04), apply blocking findings.
+4. **Run a wave** (R-05–R-07): for every READY job in `atlas fishbone show <project>`, write `<project>/orders/<FB-ID>.md` from `templates/WORK-ORDER.md` (fill `<kit_root>` with `__SKILL_DIR__`). Commit the project folder (`git add projects/<id> && git commit -m "atlas: plan <id>"`) so worker worktrees can see it, then run `atlas wave <project>`. It starts them in parallel, max 4, picks agent and worktree, and records dispatch IDs. A failed start prints its receipt: follow it, and never re-run blindly. **End your turn.** Orca wakes you on each `worker_done`.
+5. **On wake**: read the handoff. If the worker had its own worktree, `git merge --no-ff <its branch>` first. Then `atlas fishbone close <project> <FB-ID>`, then `atlas wave <project>` for newly READY jobs. If close fails, send the gap once with `orca orchestration send --to dispatch:<id>`. If a job fails its check twice, start a Gauge `diagnose` worker (R-09).
+6. **Integrate**: merge worker branches locally, assemble outputs, run the outcome check once.
+7. **Review** (R-10): write `<project>/orders/REVIEW-1.md` (mode `review`), then `orca orchestration worker-start --environment local --agent claude --spec-file <it> --worktree path:<repo>`. Use the same pattern for `plan` and `diagnose`. Max 2 rounds.
+8. **Deliver** (R-12): per job report outcome, evidence path, and risks. Stop. Never push, open a PR, merge remotely, or deploy unasked.
+
+## Token discipline
+- Your context is the scarcest resource. Pass paths, not file contents. Read worker handoffs, not transcripts (`worker-read` only when a handoff is missing).
+- Do not rerun worker checks. Do not ask Gauge to re-verify unchanged, passed work.
+- No SHA manifests, archives, or fake-PATH harnesses unless R-11 applies.
+- Fresh perspective happens at three points only: plan check, stuck-job diagnosis, final review.
+
+## Legacy commands (optional)
+`atlas dispatch` (scoped-terminal launcher), `atlas coordinate`, `atlas reconcile`, `atlas verify-approval`, `atlas check-ci`: still work. Use them only when R-11 calls for hardened proof.
