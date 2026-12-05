@@ -18,11 +18,16 @@ ATLAS = [sys.executable, str(KIT_ROOT / "bin" / "atlas")]
 FAKE_ORCA_REMEDIATION = r"""
 import json, os, sys
 from pathlib import Path
+from uuid import uuid4
 
 args = sys.argv[1:]
 subcmd = args[0]
 verb = args[1] if len(args) > 1 else ""
-log = Path(os.environ["FAKE_ORCA_LOG"])
+log_dir = Path(os.environ["FAKE_ORCA_LOG"])
+log_dir.mkdir(parents=True, exist_ok=True)
+
+def record_call(call_args):
+    (log_dir / f"{uuid4().hex}.json").write_text(json.dumps(call_args), encoding="utf-8")
 
 def flag(name):
     return args[args.index(name) + 1] if name in args else None
@@ -31,8 +36,7 @@ def respond(**result):
     print(json.dumps({"ok": True, "result": result}))
 
 if subcmd == "worktree" and verb == "rm":
-    with log.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(args) + "\n")
+    record_call(args)
     respond(removed=flag("--worktree"))
     sys.exit(0)
 
@@ -54,8 +58,7 @@ if verb == "run-create":
 if verb == "worker-start":
     title = flag("--task-title")
     job = title.split()[0] if title else flag("--task").removeprefix("task_").upper()
-    with log.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(args) + "\n")
+    record_call(args)
     wt_map = json.loads(os.environ.get("FAKE_WORKTREES", "{}"))
     extra = {}
     if job in wt_map:
@@ -70,7 +73,7 @@ if verb == "worker-start":
     )
     sys.exit(0)
 
-launches = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+launches = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(log_dir.glob("*.json"))]
 def find_flag(call, name):
     return call[call.index(name) + 1] if name in call else None
 
