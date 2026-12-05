@@ -370,7 +370,15 @@ def verify_handoff_file(project_dir: Path, handoff_path: Path, expected_outputs:
 
     checked_outputs = []
     for rel in all_required:
-        fp = (project_dir / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
+        if rel.startswith(fishbone.REPO_PREFIX):
+            try:
+                fp = fishbone.resolve_output_path(project_dir, rel)
+            except ValueError as err:
+                issues.append(str(err))
+                checked_outputs.append({"path": rel, "exists": False, "size": 0})
+                continue
+        else:
+            fp = (project_dir / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
         if not fp.exists():
             issues.append(f"Missing expected output file: {rel}")
             checked_outputs.append({"path": rel, "exists": False, "size": 0})
