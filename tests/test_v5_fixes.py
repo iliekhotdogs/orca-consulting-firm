@@ -13,6 +13,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakebin import write_fake_script
+
 KIT_ROOT = Path(__file__).resolve().parent.parent
 ATLAS_BIN = str(KIT_ROOT / "bin" / "atlas")
 
@@ -307,13 +310,12 @@ class TestV5GateFixes(unittest.TestCase):
 
         # Fake gh binary to verify --paginate and branch protection required_status_checks
         fake_bin = self.root / "fake_bin"
-        fake_bin.mkdir()
         gh_log = self.root / "gh_calls.log"
-        gh_script = fake_bin / "gh"
-        gh_script.write_text(
-            "#!/usr/bin/env python3\n"
+        write_fake_script(
+            fake_bin,
+            "gh",
             "import json, sys\n"
-            f"with open({str(gh_log)!r}, 'a') as f:\n"
+            f"with open({str(gh_log)!r}, 'a', encoding='utf-8') as f:\n"
             "    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
             "args = sys.argv[1:]\n"
             "if any('check-runs' in a for a in args):\n"
@@ -321,13 +323,11 @@ class TestV5GateFixes(unittest.TestCase):
             "    print(json.dumps({'check_runs': [{'name': 'lint', 'status': 'completed', 'conclusion': 'success'}]}))\n"
             "elif any('required_status_checks' in a for a in args):\n"
             "    print(json.dumps({'contexts': ['unit-tests', 'missing-required-check']}))\n",
-            encoding="utf-8",
         )
-        gh_script.chmod(gh_script.stat().st_mode | stat.S_IEXEC)
 
         res_gh = run_atlas(
             ["check-ci", "--repo", "o/r", "--commit", "deadbeef", "--candidate", "deadbeef", "--json"],
-            env={"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"},
+            env={"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"},
         )
         # Should fail because 'missing-required-check' from branch protection is missing!
         self.assertEqual(res_gh.returncode, 2)

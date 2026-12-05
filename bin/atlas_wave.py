@@ -14,6 +14,64 @@ MAX_WAVE = 4
 LEDGER = ".atlas/wave.json"
 
 
+def model_vendor(agent, model=None):
+    """Return the model vendor from the model ID first, falling back to agent."""
+    m = (model or "").strip().lower()
+    if m:
+        if m.startswith(("gpt-", "o1", "o3", "o4")) or "codex" in m:
+            return "openai"
+        if m.startswith("claude-") or m in {"sonnet", "opus", "haiku"} or "claude" in m:
+            return "anthropic"
+        if m.startswith("gemini-") or "gemini" in m:
+            return "google"
+    a = (agent or "").strip().lower()
+    if a == "codex":
+        return "openai"
+    if a == "claude":
+        return "anthropic"
+    if a in {"antigravity", "gemini"}:
+        return "google"
+    return a or "unknown"
+
+
+def _active_attempts(jobs, started, retries):
+    """Count recorded attempts that are still active toward the MAX_WAVE cap (R5)."""
+    count = 0
+    for ident, entry in started.items():
+        if ident in retries:
+            continue
+        row = jobs.get(ident)
+        if not row or row["status"] == "VERIFIED":
+            continue
+        if entry.get("state") == "not_started":
+            continue
+        if entry.get("dispatch_status") == "completed" and entry.get("outcome") == "succeeded":
+            continue
+        count += 1
+    return count
+
+
+def _select_reviewer(prof, models, author_vendors):
+    """Pick the first reviewer (agent, model) whose vendor is outside author_vendors (R6)."""
+    tier = prof.get("model") or "review-xvendor"
+    default_agent = prof.get("agent") or "antigravity"
+    default_model = (
+        bots.resolve_model(models, tier, default_agent)
+        if default_agent in {"antigravity", "claude"}
+        else None
+    )
+    candidates = [(default_agent, default_model)]
+    if default_agent != "codex":
+        candidates.append(("codex", None))
+    claude_model = bots.resolve_model(models, tier, "claude")
+    if default_agent != "claude" and claude_model:
+        candidates.append(("claude", claude_model))
+    for cand_agent, cand_model in candidates:
+        if model_vendor(cand_agent, cand_model) not in author_vendors:
+            return cand_agent, cand_model
+    return None, None
+
+
 def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=None):
     """Return (starts, skipped). Pure planning; no Orca calls."""
     state = fishbone.inspect(project)
@@ -22,6 +80,8 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
     jobs = {job["id"]: job for job in state["jobs"]}
     started = started if started is not None else read_ledger(project / LEDGER)
     retries = retries or set()
+    active_count = _active_attempts(jobs, started, retries)
+    budget = max(0, MAX_WAVE - active_count)
     starts, skipped = [], []
     for job in state["jobs"]:
         ident = job["id"]
@@ -41,20 +101,34 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
         else:
             prof = profiles[role]
             agent = job.get("agent") or prof.get("agent") or "antigravity"
-            if role == "gauge" and not job.get("agent") and any(
-                jobs[need]["owner"].strip().lower() == "forge"
-                and (started.get(need, {}).get("agent") or jobs[need].get("agent")) == "antigravity"
-                for need in job["needs"]
-            ):
-                agent = "codex"
             model = None
-            if agent in {"antigravity", "claude"}:
+            if role == "gauge" and not job.get("agent") and job.get("needs"):
+                author_vendors = set()
+                for need in job["needs"]:
+                    need_entry = started.get(need) or {}
+                    need_job = jobs.get(need) or {}
+                    need_role = str(need_job.get("owner", "")).strip().lower()
+                    need_prof = profiles.get(need_role) or {}
+                    need_agent = need_entry.get("agent") or need_job.get("agent") or need_prof.get("agent")
+                    need_model = need_entry.get("model")
+                    if not need_model and need_agent in {"antigravity", "claude"}:
+                        need_model = bots.resolve_model(models, need_prof.get("model") or "balanced", need_agent)
+                    author_vendors.add(model_vendor(need_agent, need_model))
+                picked_agent, picked_model = _select_reviewer(prof, models, author_vendors)
+                if not picked_agent:
+                    vendors_str = ", ".join(sorted(author_vendors))
+                    skipped.append((ident, f"no independent reviewer vendor (authors: {vendors_str}); create an owner gate"))
+                    continue
+                agent, model = picked_agent, picked_model
+            elif agent in {"antigravity", "claude"}:
                 tier = prof.get("model") or "balanced"
                 model = bots.resolve_model(models, tier, agent)
                 if agent == "antigravity" and not model:
                     raise ValueError(f"{ident}: model tier '{tier}' is not mapped for agent '{agent}' in models.yaml")
+            if len(starts) >= budget:
+                skipped.append((ident, f"active concurrency limit ({MAX_WAVE}) reached"))
+                continue
             starts.append({"job": ident, "role": role, "agent": agent, "model": model})
-    starts = starts[:MAX_WAVE]
     repo = repo_root(project)
     parallel = sum(s["role"] == "forge" for s in starts) > 1
     for start in starts:
@@ -71,16 +145,26 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
                 base = git(repo, "symbolic-ref", "--short", "HEAD")
             except subprocess.CalledProcessError:
                 base = git(repo, "rev-parse", "HEAD")
+            try:
+                base_sha = git(repo, "rev-parse", "HEAD")
+            except subprocess.CalledProcessError:
+                base_sha = None
+            start["isolated"] = True
+            start["base_sha"] = base_sha
             start["worktree"] = ["--worktree", "new-top-level", "--repo", f"path:{main}",
                                  "--base-branch", base, "--name", job.lower()]
         else:
+            start["isolated"] = False
+            start["base_sha"] = None
             start["worktree"] = ["--worktree", f"path:{repo}"]
     return starts, skipped
 
 
 def git(directory, *args):
-    return subprocess.run(["git", "-C", str(directory), *args], capture_output=True,
-                          text=True, check=True).stdout.rstrip("\n")
+    return subprocess.run(
+        ["git", "-C", str(directory), *args],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+    ).stdout.rstrip("\n")
 
 
 def repo_root(project):
@@ -102,7 +186,10 @@ def orca_command(orca, verb, *args):
 
 
 def read_orca(orca, verb, *args):
-    result = subprocess.run(orca_command(orca, verb, *args), capture_output=True, text=True)
+    result = subprocess.run(
+        orca_command(orca, verb, *args),
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
     receipt = decode_receipt(result.stdout)
     if result.returncode == 0 and receipt.get("ok") is True and isinstance(receipt.get("result"), dict):
         return receipt["result"]
@@ -241,7 +328,7 @@ def recover_dispatch(orca, project, job, entry):
 
 def launch(cmd):
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError as error:
         return 1, {}, "", str(error)
     return proc.returncode, decode_receipt(proc.stdout), proc.stdout.strip(), proc.stderr.strip()
@@ -335,8 +422,16 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
             old = entries.get(job) or {}
             request = str(uuid4())
             # The run-scoped title survives caller changes even when the request receipt is absent.
-            entry = {"run_id": bound, "request_id": request, "agent": start["agent"],
-                     "state": "intent", "title": f"{job} [atlas:{request}]"}
+            entry = {
+                "run_id": bound,
+                "request_id": request,
+                "agent": start["agent"],
+                "model": start.get("model"),
+                "isolated": bool(start.get("isolated")),
+                "base_sha": start.get("base_sha"),
+                "state": "intent",
+                "title": f"{job} [atlas:{request}]",
+            }
             if item is not None:
                 entry["item"] = item
             if old.get("dispatch"):
@@ -360,6 +455,13 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                         and (not entry.get("task_id") or entry["task_id"] == identity["task_id"])
                         and entry.get("retry_of") != identity["dispatch"]):
                     entry.update(identity, state=state)
+                    wt_info = response.get("worktree") if isinstance(response.get("worktree"), dict) else {}
+                    wt_path = response.get("worktreePath") or wt_info.get("path")
+                    wt_branch = response.get("branch") or wt_info.get("branch")
+                    if wt_path:
+                        entry["worktree_path"] = wt_path
+                    if wt_branch:
+                        entry["branch"] = wt_branch
                 elif (not any(identity.values())
                       and ((receipt.get("error") or {}).get("data") or {}).get("effectsApplied") is False):
                     entry["state"] = "not_started"
@@ -376,3 +478,209 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
         order = {start["job"]: i for i, start in enumerate(starts)}
         result["results"].sort(key=lambda row: order[row["job"]])
         return result
+
+
+def _is_ancestor(repo, ancestor, descendant):
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    return proc.returncode == 0
+
+
+def _resolve_worker_commit(repo, entry, ref=None):
+    integ = entry.get("integration") or {}
+    if integ.get("worker_sha"):
+        return git(repo, "rev-parse", "--verify", f"{integ['worker_sha']}^{{commit}}")
+    candidates = []
+    if ref:
+        candidates.append((repo, ref))
+    if entry.get("branch"):
+        candidates.append((repo, entry["branch"]))
+    wt_path = entry.get("worktree_path")
+    if wt_path and Path(wt_path).is_dir():
+        candidates.append((Path(wt_path), "HEAD"))
+    for target_dir, rev in candidates:
+        try:
+            return git(target_dir, "rev-parse", "--verify", f"{rev}^{{commit}}")
+        except (OSError, subprocess.CalledProcessError):
+            continue
+    raise ValueError("cannot resolve worker commit for isolated job; pass --ref <branch|sha>")
+
+
+def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=None):
+    """Durable, idempotent wake handler for one completed job (R1, R2)."""
+    path = project / LEDGER
+    repo = repo_root(project)
+    with file_lock(path):
+        entries = read_ledger(path)
+
+        def save():
+            atomic_write_text(path, json.dumps(entries, indent=2) + "\n")
+
+        state = fishbone.inspect(project)
+        rows = {row["id"]: row for row in state["jobs"]}
+        if job_id not in rows:
+            raise ValueError(f"Unknown job: {job_id}")
+        entry = entries.get(job_id)
+        if rows[job_id]["status"] == "VERIFIED":
+            if entry is not None:
+                integ = dict(entry.get("integration") or {})
+                if integ.get("state") != "closed":
+                    integ["state"] = "closed"
+                    entry["integration"] = integ
+                    save()
+            return {
+                "job": job_id,
+                "dispatch": entry.get("dispatch") if entry else None,
+                "merged": False,
+                "closed": False,
+                "already_verified": True,
+                "integration": entry.get("integration") if entry else {"state": "closed"},
+            }
+        if not entry:
+            raise ValueError(f"{job_id}: no recorded attempt in {LEDGER}")
+
+        # 1. Observe positive lifecycle evidence (R1).
+        native = recover_dispatch(orca, project, job_id, entry)
+        entry.update(native)
+        entry.pop("blocker", None)
+        save()
+        if not (native["dispatch_status"] == "completed" and native["outcome"] == "succeeded"):
+            raise ValueError(
+                f"{job_id}: dispatch {native['dispatch']} is not completed/succeeded "
+                f"(status={native['dispatch_status']}, outcome={native['outcome']})"
+            )
+
+        merged = False
+        isolated = bool(entry.get("isolated")) or bool(ref)
+        integ = dict(entry.get("integration") or {})
+        if isolated:
+            # 2. Pin worker commit and verify base_sha ancestry before touching Git (R2.2, R4).
+            worker_sha = _resolve_worker_commit(repo, entry, ref=ref)
+            base_sha = entry.get("base_sha")
+            if base_sha and not _is_ancestor(repo, base_sha, worker_sha):
+                raise ValueError(
+                    f"{job_id}: worker commit {worker_sha[:12]} does not descend from pinned base {base_sha[:12]}"
+                )
+            if integ.get("state") not in {"merged", "closed"}:
+                integ.update(state="pinned", worker_sha=worker_sha)
+                entry["integration"] = integ
+                save()
+
+            # 3. Merge exact SHA idempotently (R2.3).
+            if _is_ancestor(repo, worker_sha, "HEAD"):
+                integ.setdefault("merged_by", "already-ancestor")
+                integ["state"] = "merged"
+                integ["worker_sha"] = worker_sha
+                entry["integration"] = integ
+                save()
+            else:
+                dirty = git(repo, "status", "--porcelain", "--", ".", ":(exclude).atlas", ":(exclude)projects/*/.atlas")
+                if dirty:
+                    raise ValueError(f"{job_id}: checkout has uncommitted changes before merge")
+                git(repo, "merge", "--no-ff", "--no-edit", worker_sha)
+                merge_commit = git(repo, "rev-parse", "HEAD")
+                integ.update(state="merged", worker_sha=worker_sha, merge_commit=merge_commit, merged_by="git-merge")
+                entry["integration"] = integ
+                save()
+                merged = True
+
+        # 4. Mechanical Fishbone close (R2.4).
+        refreshed = fishbone.inspect(project)
+        refreshed_row = next(r for r in refreshed["jobs"] if r["id"] == job_id)
+        closed = False
+        if refreshed_row["status"] != "VERIFIED":
+            fishbone.record_verification(project, job_id, verify_handoff, attempt=native["dispatch"])
+            closed = True
+        integ["state"] = "closed"
+        entry["integration"] = integ
+        save()
+        return {
+            "job": job_id,
+            "dispatch": native["dispatch"],
+            "liveness": native["liveness"],
+            "merged": merged,
+            "closed": closed,
+            "already_verified": False,
+            "integration": integ,
+        }
+
+
+def cleanup_worktrees(project: Path, orca: str, only=None):
+    """Remove merged worker worktrees only when liveness is proven exited (R1)."""
+    path = project / LEDGER
+    repo = repo_root(project)
+    removed, skipped, blockers = [], [], []
+    with file_lock(path):
+        entries = read_ledger(path)
+
+        def save():
+            atomic_write_text(path, json.dumps(entries, indent=2) + "\n")
+
+        for job_id, entry in entries.items():
+            if only and job_id not in only:
+                continue
+            if not entry.get("isolated") or not entry.get("worktree_path"):
+                continue
+            integ = dict(entry.get("integration") or {})
+            if integ.get("cleaned_up"):
+                skipped.append((job_id, "already cleaned up"))
+                continue
+            worker_sha = integ.get("worker_sha")
+            if integ.get("state") != "closed" or not worker_sha or not _is_ancestor(repo, worker_sha, "HEAD"):
+                blockers.append((job_id, "integration not closed or worker commit not in HEAD"))
+                continue
+            try:
+                native = recover_dispatch(orca, project, job_id, entry)
+            except (OSError, ValueError) as error:
+                blockers.append((job_id, f"cannot verify worker exit: {error}"))
+                continue
+            entry.update(native)
+            if native["liveness"] != "exited":
+                blockers.append((job_id, f"worker {native['dispatch']} liveness is '{native['liveness']}', not exited"))
+                save()
+                continue
+            proc = subprocess.run(
+                [orca, "worktree", "rm", "--worktree", f"path:{entry['worktree_path']}", "--delete-branch", "--json"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            if proc.returncode != 0:
+                detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+                blockers.append((job_id, f"worktree rm failed: {detail}"))
+                save()
+                continue
+            integ["cleaned_up"] = True
+            entry["integration"] = integ
+            save()
+            removed.append({"job": job_id, "worktree": entry["worktree_path"], "dispatch": native["dispatch"]})
+    return {"removed": removed, "skipped": skipped, "blockers": blockers}
+
+
+def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, refs=None, dry_run=False, item=None):
+    """Idempotent wake/restart sweep: integrate completed jobs, then start newly READY jobs (R3)."""
+    refs = refs or {}
+    path = project / LEDGER
+    entries = read_ledger(path)
+    state = fishbone.inspect(project)
+    integrated, blockers = [], []
+    for row in state["jobs"]:
+        job_id = row["id"]
+        if row["status"] == "VERIFIED" or job_id not in entries:
+            continue
+        entry = entries[job_id]
+        if entry.get("state") == "not_started":
+            continue
+        try:
+            native = recover_dispatch(orca, project, job_id, entry)
+        except (OSError, ValueError) as error:
+            blockers.append((job_id, str(error)))
+            continue
+        if native["dispatch_status"] == "completed" and native["outcome"] == "succeeded":
+            try:
+                integrated.append(integrate_job(project, job_id, orca, verify_handoff, ref=refs.get(job_id)))
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                blockers.append((job_id, str(error)))
+    wave_result = run_wave(project, kit_root, orca, dry_run=dry_run, item=item)
+    blockers.extend(wave_result.get("blockers") or [])
+    return {"integrated": integrated, "wave": wave_result, "blockers": blockers}

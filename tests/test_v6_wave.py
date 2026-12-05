@@ -9,6 +9,9 @@ import time
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakebin import write_fake_script
+
 KIT_ROOT = Path(__file__).resolve().parent.parent
 ATLAS = [sys.executable, str(KIT_ROOT / "bin" / "atlas")]
 
@@ -134,9 +137,7 @@ class TestV6Wave(unittest.TestCase):
         (self.project / "FISHBONE.json").write_text(json.dumps(BOARD), encoding="utf-8")
         for job in BOARD["jobs"]:
             (self.project / "orders" / f"{job['id']}.md").write_text("order", encoding="utf-8")
-        fake = root / "orca"
-        fake.write_text(FAKE_ORCA, encoding="utf-8")
-        fake.chmod(0o755)
+        fake = write_fake_script(root / "fakebin", "orca", FAKE_ORCA)
         self.log = root / "orca.log"
         self.env = {**os.environ, "ORCA_CLI_COMMAND": str(fake), "FAKE_ORCA_LOG": str(self.log)}
 

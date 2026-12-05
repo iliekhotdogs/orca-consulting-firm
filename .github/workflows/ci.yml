@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  offline-suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.9", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Configure git identity for test repos
+        run: |
+          git config --global user.name "atlas-ci"
+          git config --global user.email "atlas-ci@example.com"
+      - name: Lint bot profiles
+        run: python bin/atlas bots lint
+      - name: Run offline unit tests
+        run: python -m unittest discover -s tests -v

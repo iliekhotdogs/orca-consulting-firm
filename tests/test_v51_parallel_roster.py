@@ -10,6 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakebin import write_fake_script
+
 KIT_ROOT = Path(__file__).resolve().parent.parent
 ATLAS_BIN = str(KIT_ROOT / "bin" / "atlas")
 
@@ -59,8 +62,8 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         self.assertNotEqual(d1["generated_files"]["prompt"], d2["generated_files"]["prompt"])
         self.assertIn("competitors alpha", Path(d1["generated_files"]["prompt"]).read_text(encoding="utf-8"))
         self.assertIn("pricing beta", Path(d2["generated_files"]["prompt"]).read_text(encoding="utf-8"))
-        self.assertTrue((ws / ".atlas" / "receipts" / "scout-FB-01.json").is_file())
-        self.assertTrue((ws / ".atlas" / "receipts" / "scout-FB-02.json").is_file())
+        # D-2: --dry-run must never write .atlas/receipts/
+        self.assertFalse((ws / ".atlas" / "receipts").exists())
 
     def test_adhoc_dispatches_without_job_get_unique_keys(self):
         ws = self.root / "ws-adhoc"
@@ -138,9 +141,9 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         body = b"The estimates are $250 and $500.\n\nThe limits are $100 and $600.\n"
         handoff.write_bytes(body)
 
-        fake_orca = self.root / "orca"
-        fake_orca.write_text(
-            f"#!{sys.executable}\n"
+        fake_orca = write_fake_script(
+            self.root,
+            "orca",
             "import json, sys\n"
             "from pathlib import Path\n"
             "args = sys.argv[1:]\n"
@@ -151,9 +154,7 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
             "spec = Path(args[args.index('--spec-file') + 1])\n"
             "Path(__file__).with_name('received-spec.md').write_bytes(spec.read_bytes())\n"
             "print(json.dumps({'ok': True, 'result': {'dispatchId': 'ctx_test'}}))\n",
-            encoding="utf-8",
         )
-        fake_orca.chmod(fake_orca.stat().st_mode | stat.S_IXUSR)
 
         result = run_atlas([
             "dispatch", "forge", "--workspace", str(workspace), "--job", "FB-01",
@@ -179,10 +180,9 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         ws = self.root / "ws-wt"
         ws.mkdir()
         fake_bin = self.root / "fake_orca"
-        fake_bin.mkdir()
-        orca_script = fake_bin / "orca"
-        orca_script.write_text(
-            "#!/usr/bin/env python3\n"
+        orca_script = write_fake_script(
+            fake_bin,
+            "orca",
             "import json, sys\n"
             "args = sys.argv[1:]\n"
             "if args[:2] == ['repo', 'list']:\n"
@@ -195,11 +195,9 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
             "    print(json.dumps({'ok': True}))\n"
             "elif args[:2] == ['orchestration', 'worker-start']:\n"
             "    print(json.dumps({'result': {'dispatchId': 'disp_1'}}))\n",
-            encoding="utf-8",
         )
-        orca_script.chmod(orca_script.stat().st_mode | stat.S_IEXEC)
         env = os.environ.copy()
-        env.update({"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}", "ORCA_CLI_COMMAND": str(orca_script)})
+        env.update({"PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}", "ORCA_CLI_COMMAND": str(orca_script)})
 
         r1 = run_atlas(["dispatch", "forge", "--workspace", str(ws), "--job", "FB-C1", "--worktree", "wt-shared"], env=env)
         self.assertEqual(r1.returncode, 0, r1.stderr)
