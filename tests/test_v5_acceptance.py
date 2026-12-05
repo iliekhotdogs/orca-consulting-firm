@@ -10,6 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakebin import write_fake_script
+
 KIT_ROOT = Path(__file__).resolve().parent.parent
 ATLAS_BIN = str(KIT_ROOT / "bin" / "atlas")
 
@@ -34,7 +37,7 @@ class TestV5Acceptance(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_v5_01_small_route_zero_sessions_zero_files_and_logs_metrics(self):
-        """V5-01: Small task runs in current session with 0 new Orca sessions and 0 project files created."""
+        """V5-01 / D-3: Small task runs in current session with 0 new Orca sessions and 0 workspace files created."""
         ws = self.root / "ws-small"
         ws.mkdir()
         res = run_atlas(["Fix typo in README.md", "--workspace", str(ws), "--json"])
@@ -44,18 +47,7 @@ class TestV5Acceptance(unittest.TestCase):
         self.assertEqual(data["session"], "current")
         self.assertEqual(data["new_orca_sessions"], 0)
         self.assertEqual(data["files_created"], 0)
-        self.assertFalse((ws / "projects").exists())
-
-        # Metrics logged with null token counts (never estimated)
-        met = run_atlas(["metrics", "--workspace", str(ws), "--json"])
-        self.assertEqual(met.returncode, 0)
-        mdata = json.loads(met.stdout)
-        self.assertEqual(mdata["total"], 1)
-        self.assertIn("Small", mdata["by_route"])
-        raw_line = json.loads((ws / ".atlas" / "metrics.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        self.assertIsNone(raw_line["tokens_in"])
-        self.assertIsNone(raw_line["tokens_out"])
-        self.assertEqual(raw_line["dispatches"], 0)
+        self.assertEqual(list(ws.rglob("*")), [])
 
     def test_v5_02_dispatch_reports_scope_and_budget_and_fails_fast_on_trust(self):
         ws = self.root / "ws-dispatch"
@@ -90,9 +82,9 @@ class TestV5Acceptance(unittest.TestCase):
         # Simulate Orca returning agent-trust-workspace -> dispatch must fail fast (exit 2)
         fake_bin = self.root / "fake_orca"
         fake_bin.mkdir()
-        orca_script = fake_bin / "orca"
-        orca_script.write_text(
-            "#!/usr/bin/env python3\n"
+        orca_script = write_fake_script(
+            fake_bin,
+            "orca",
             "import json, sys\n"
             "args = sys.argv[1:]\n"
             "if args[:2] == ['repo', 'list']:\n"
@@ -101,9 +93,7 @@ class TestV5Acceptance(unittest.TestCase):
             "    print(json.dumps({'result': {'handle': 'term_123'}}))\n"
             "elif args[:2] == ['terminal', 'wait']:\n"
             "    print(json.dumps({'result': {'blockedReason': 'agent-trust-workspace'}}))\n",
-            encoding="utf-8",
         )
-        orca_script.chmod(orca_script.stat().st_mode | stat.S_IEXEC)
         trust_env = os.environ.copy()
         trust_env.update({"ORCA_CLI_COMMAND": str(orca_script)})
         res_trust = run_atlas(

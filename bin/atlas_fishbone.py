@@ -29,11 +29,18 @@ def require_text(value, field):
 
 def local_path(project, value):
     require_text(value, "File path")
-    path = Path(value)
-    if not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != value:
+    normalized = value.replace("\\", "/")
+    path = Path(normalized)
+    if not path.parts or path.is_absolute() or ".." in path.parts or path.as_posix() != normalized:
         raise ValueError(f"Expected a project-relative file path: {value}")
-    target = project / path
-    if target.resolve() != target:
+    base = project.resolve()
+    target = base / path
+    cur = base
+    for part in path.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Use a direct project-local file path: {value}")
+    if not target.resolve().is_relative_to(base):
         raise ValueError(f"Use a direct project-local file path: {value}")
     return target
 
@@ -130,14 +137,32 @@ def receipt_path(project, ident):
     return local_path(project, f".atlas-fishbone/{ident}.json")
 
 
-def fingerprint(project, job, criteria, rows):
+def _recorded_attempt(project, ident):
+    ledger = project / ".atlas" / "wave.json"
+    if not ledger.is_file():
+        return None
+    try:
+        entries = json.loads(ledger.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    entry = entries.get(ident) if isinstance(entries, dict) else None
+    if isinstance(entry, dict) and isinstance(entry.get("dispatch"), str) and entry["dispatch"]:
+        return entry["dispatch"]
+    return None
+
+
+def fingerprint(project, job, criteria, rows, attempt=None):
     paths = job["outputs"] + [handoff_path(job["id"]), evidence_path(job["id"])]
-    return {
+    proof = {
         "job": job,
         "criteria": {ac: criteria[ac] for ac in job["ac"]},
         "prerequisites": {need: rows[need]["proof"] for need in job["needs"]},
         "files": {path: read_digest(local_path(project, path)) for path in paths},
     }
+    recorded = attempt if attempt is not None else _recorded_attempt(project, job["id"])
+    if recorded:
+        proof["attempt"] = recorded
+    return proof
 
 
 def inspect(project):
@@ -270,7 +295,7 @@ def lint_plan(project, kit_root=None):
     }
 
 
-def record_verification(project, ident, verify_handoff):
+def record_verification(project, ident, verify_handoff, attempt=None):
     state = inspect(project)
     rows = {job["id"]: job for job in state["jobs"]}
     if ident not in rows:
@@ -280,7 +305,7 @@ def record_verification(project, ident, verify_handoff):
     _, jobs, criteria, _ = load_plan(project)
     job = jobs[ident]
     handoff = local_path(project, handoff_path(ident))
-    proof = fingerprint(project, job, criteria, rows)
+    proof = fingerprint(project, job, criteria, rows, attempt=attempt)
     handoff_text = handoff.read_text(encoding="utf-8")
     match = re.search(r"^-\s*\*\*Workstream / Task ID:\*\*\s*`?([\w-]+)`?\s*$", handoff_text, re.M)
     if not match or match[1] != ident:

@@ -50,12 +50,16 @@ def resolve_orca_bin() -> str:
 
 
 def run_cmd(cmd: list, capture: bool = True) -> subprocess.CompletedProcess:
+    exe = shutil.which(cmd[0]) or cmd[0]
+    resolved_cmd = [exe, *cmd[1:]]
     try:
         return subprocess.run(
-            cmd,
+            resolved_cmd,
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except FileNotFoundError as exc:
         raise MissingBinaryError(cmd[0]) from exc
@@ -170,6 +174,24 @@ def parse_project_summary(project_dir: Path) -> dict:
     }
 
 
+def _check_skill_parity() -> Tuple[str, List[str]]:
+    env_dir = os.environ.get("ATLAS_SKILL_DIR")
+    skill_dir = Path(env_dir) if env_dir else (Path.home() / ".agents" / "skills" / "atlas")
+    if not skill_dir.exists():
+        return "NOT_INSTALLED", []
+    drifted: List[str] = []
+    for rel in ("RULES.md", "models.yaml", "bots/INDEX.md", "VERSION"):
+        src = KIT_ROOT / rel
+        dst = skill_dir / rel
+        if not src.is_file():
+            continue
+        if not dst.is_file():
+            drifted.append(f"{rel} (missing)")
+        elif src.read_bytes() != dst.read_bytes():
+            drifted.append(f"{rel} (diverged)")
+    return ("DRIFT", drifted) if drifted else ("OK", [])
+
+
 def cmd_doctor(_args) -> int:
     orca = resolve_orca_bin()
     orca_path = shutil.which(orca)
@@ -180,6 +202,11 @@ def cmd_doctor(_args) -> int:
         return 3
     ver = run_cmd([orca, "--version"])
     print(f"Orca ver:   {ver.stdout.strip() if ver.returncode == 0 else 'unknown'}")
+    parity_status, drifted = _check_skill_parity()
+    if parity_status == "DRIFT":
+        print(f"PARITY: DRIFT ({', '.join(drifted)}) — re-run install.py --force")
+    elif parity_status == "OK":
+        print("PARITY: OK")
     st = run_cmd([orca, "status", "--json"])
     if st.returncode != 0:
         print("Orca status: UNREACHABLE")
@@ -191,7 +218,7 @@ def cmd_doctor(_args) -> int:
         print(f"Runtime:    state={rt.get('state')} reachable={rt.get('reachable')} version={rt.get('appVersion')}")
     except json.JSONDecodeError:
         print(st.stdout.strip())
-    return 0
+    return 1 if parity_status == "DRIFT" else 0
 
 
 def cmd_init(args) -> int:
@@ -812,6 +839,12 @@ def parse_review_report(rev_path: Path) -> dict:
     if m_cap:
         round_cap = int(m_cap.group(2))
 
+    # Extract explicit Candidate commit SHA if present (§5)
+    candidate_commit = None
+    m_cand = re.search(r"-\s*\*\*Candidate:\*\*\s*`?([0-9a-fA-F]{40})`?\s*$", txt, re.MULTILINE)
+    if m_cand:
+        candidate_commit = m_cand.group(1).lower()
+
     # Extract explicit Package identity if present
     declared_package = None
     m_pkg = re.search(r"-\s*\*\*Package(?:\s+Identity|\s+Path)?:\*\*\s*`?([^`\n]+)`?", txt, re.IGNORECASE)
@@ -843,6 +876,7 @@ def parse_review_report(rev_path: Path) -> dict:
         "round": round_num,
         "round_cap": round_cap,
         "verdict": verdict,
+        "candidate_commit": candidate_commit,
         "declared_package": declared_package,
         "package": inferred_package or "FINAL_DELIVERABLE",
         "recorded": recorded,
@@ -1110,6 +1144,95 @@ def verify_approval(
     return (0 if output["valid"] else 2), output
 
 
+def verify_candidate_approval(project_dir: Path) -> Tuple[int, dict]:
+    """Ordinary (non-R-11) approval bound to exact HEAD commit and clean worktree (§5)."""
+    qa_dir = project_dir / "qa"
+    if not qa_dir.is_dir():
+        return 2, {"valid": False, "code": "NO_REVIEW", "message": "No qa/ directory found."}
+    reports = []
+    for p in qa_dir.glob("REVIEW-round-*.md"):
+        parsed = parse_review_report(p)
+        if parsed["round"] >= 0:
+            reports.append(parsed)
+    if not reports:
+        return 2, {"valid": False, "code": "NO_REVIEW", "message": "No qa/REVIEW-round-N.md found."}
+    latest = max(reports, key=lambda r: r["round"])
+    if latest["verdict"] != "APPROVED":
+        return 2, {
+            "valid": False,
+            "code": "NOT_APPROVED",
+            "round": latest["round"],
+            "verdict": latest["verdict"],
+            "review": latest["path"],
+            "message": f"Latest review round {latest['round']} verdict is {latest['verdict']}, not APPROVED.",
+        }
+    cand = latest.get("candidate_commit")
+    if not cand:
+        return 2, {
+            "valid": False,
+            "code": "MISSING_CANDIDATE",
+            "round": latest["round"],
+            "review": latest["path"],
+            "message": f"{latest['name']} must record `- **Candidate:** <40-hex commit>`.",
+        }
+    repo = wave.repo_root(project_dir)
+    head = wave.git(repo, "rev-parse", "HEAD")
+    if cand != head:
+        return 2, {
+            "valid": False,
+            "code": "STALE_APPROVAL",
+            "round": latest["round"],
+            "approved_candidate": cand,
+            "current_head": head,
+            "review": latest["path"],
+            "message": f"Approved candidate {cand[:12]} does not match current HEAD {head[:12]}.",
+        }
+    try:
+        proj_rel = project_dir.resolve().relative_to(repo.resolve()).as_posix()
+    except ValueError:
+        proj_rel = None
+    excludes = [":(exclude).atlas"]
+    if proj_rel:
+        excludes.extend([
+            f":(exclude){proj_rel}/.atlas",
+            f":(exclude){proj_rel}/.atlas-fishbone",
+            f":(exclude){proj_rel}/qa",
+        ])
+    dirty = wave.git(repo, "status", "--porcelain", "--", ".", *excludes)
+    if dirty:
+        return 2, {
+            "valid": False,
+            "code": "DIRTY_WORKTREE",
+            "round": latest["round"],
+            "candidate": head,
+            "review": latest["path"],
+            "message": "Worktree has uncommitted edits outside .atlas/; re-review after committing.",
+        }
+    return 0, {
+        "valid": True,
+        "code": "APPROVED",
+        "round": latest["round"],
+        "candidate": head,
+        "review": latest["path"],
+    }
+
+
+def cmd_approval(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    try:
+        code, output = verify_candidate_approval(project_dir)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        code, output = 2, {"valid": False, "code": "ERROR", "message": str(error)}
+    if args.json:
+        print(json.dumps(output, indent=2))
+    else:
+        if output["valid"]:
+            print(f"APPROVED: candidate {output['candidate'][:12]} matches {Path(output['review']).name} (round {output['round']}).")
+        else:
+            print(f"{output['code']}: {output.get('message', 'Approval check failed.')}")
+    return code
+
+
 def cmd_verify_approval(args) -> int:
     project_dir = Path(args.project_dir).resolve()
     ci_file = Path(args.ci_status_file).resolve() if args.ci_status_file else None
@@ -1159,6 +1282,92 @@ def _parse_paginated_json_objects(raw_text: str) -> List[dict]:
     return objects
 
 
+def _is_auth_error(res: subprocess.CompletedProcess) -> bool:
+    combined = f"{res.stderr}\n{res.stdout}".lower()
+    return any(tok in combined for tok in ("http 401", "http 403", "401 unauthorized", "403 forbidden", "resource not accessible"))
+
+
+def _is_not_found(res: subprocess.CompletedProcess) -> bool:
+    combined = f"{res.stderr}\n{res.stdout}".lower()
+    return "http 404" in combined or "404 not found" in combined
+
+
+def _collect_required_ci_specs(repo: str, branch: str) -> Tuple[Optional[List[dict]], Optional[str]]:
+    """Read required status checks from BOTH GitHub Rulesets and legacy branch protection (§6)."""
+    specs: List[dict] = []
+    seen = set()
+
+    # 1. GitHub Rulesets
+    rs = run_cmd(["gh", "api", "--paginate", f"repos/{repo}/rules/branches/{branch}"])
+    if rs.returncode != 0:
+        if _is_auth_error(rs):
+            return None, f"Authorization error reading branch rulesets: {rs.stderr.strip()}"
+        if not _is_not_found(rs):
+            return None, f"Failed reading branch rulesets: {rs.stderr.strip()}"
+    elif rs.stdout.strip():
+        for rule in _parse_paginated_json_objects(rs.stdout):
+            if rule.get("type") != "required_status_checks":
+                continue
+            params = rule.get("parameters") or {}
+            for item in params.get("required_status_checks") or []:
+                ctx = item.get("context") if isinstance(item, dict) else None
+                if not ctx:
+                    continue
+                int_id = item.get("integration_id")
+                key = (ctx, int_id, "ruleset")
+                if key not in seen:
+                    seen.add(key)
+                    specs.append({"context": ctx, "integration_id": int_id, "source": "ruleset"})
+
+    # 2. Legacy branch protection
+    bp = run_cmd(["gh", "api", f"repos/{repo}/branches/{branch}/protection/required_status_checks"])
+    if bp.returncode != 0:
+        if _is_auth_error(bp):
+            return None, f"Authorization error reading branch protection: {bp.stderr.strip()}"
+        if not _is_not_found(bp):
+            return None, f"Failed reading branch protection: {bp.stderr.strip()}"
+    elif bp.stdout.strip():
+        try:
+            bp_data = json.loads(bp.stdout)
+        except json.JSONDecodeError:
+            return None, "Malformed JSON from branch protection required_status_checks"
+        for chk in bp_data.get("checks") or []:
+            if isinstance(chk, dict) and chk.get("context"):
+                ctx = chk["context"]
+                int_id = chk.get("app_id")
+                key = (ctx, int_id, "branch_protection")
+                if key not in seen:
+                    seen.add(key)
+                    specs.append({"context": ctx, "integration_id": int_id, "source": "branch_protection"})
+        for ctx in bp_data.get("contexts") or []:
+            if ctx and not any(s["context"] == ctx and s["source"] == "branch_protection" for s in specs):
+                key = (ctx, None, "branch_protection")
+                if key not in seen:
+                    seen.add(key)
+                    specs.append({"context": ctx, "integration_id": None, "source": "branch_protection"})
+
+    return specs, None
+
+
+def _pick_observed_for_requirement(req: dict, observed: List[dict]) -> Optional[dict]:
+    ctx = req["context"]
+    int_id = req.get("integration_id")
+    matches = [
+        o for o in observed
+        if o["name"] == ctx and (int_id is None or o.get("integration_id") == int_id)
+    ]
+    if not matches:
+        return None
+    # Sort by updated_at ascending; pick newest. If multiple share the newest timestamp, prefer failure.
+    matches.sort(key=lambda o: o.get("updated_at") or "")
+    newest_ts = matches[-1].get("updated_at") or ""
+    newest_group = [m for m in matches if (m.get("updated_at") or "") == newest_ts]
+    for m in newest_group:
+        if (m.get("conclusion") or "").lower() not in {"", "pending", "success", "neutral", "skipped"}:
+            return m
+    return newest_group[-1]
+
+
 def cmd_check_ci(args) -> int:
     # F-8: Always require an explicit --candidate.
     if not args.candidate:
@@ -1171,50 +1380,96 @@ def cmd_check_ci(args) -> int:
     elif args.repo and args.commit:
         res = run_cmd(["gh", "api", "--paginate", f"repos/{args.repo}/commits/{args.commit}/check-runs"])
         if res.returncode != 0:
-            print(json.dumps({"passed": False, "status": "GH_API_ERROR", "reason": res.stderr.strip()}))
+            print(json.dumps({"passed": False, "status": "GH_API_ERROR", "reason": res.stderr.strip(), "ready_to_merge": False, "merge_authorized": False}))
             return 2
-        pages = _parse_paginated_json_objects(res.stdout)
-        raw_runs: List[dict] = []
-        for page in pages:
-            raw_runs.extend(page.get("check_runs", []))
-
-        # F-8: Read required status checks from branch protection.
-        branch = getattr(args, "branch", None) or "main"
-        bp = run_cmd(["gh", "api", f"repos/{args.repo}/branches/{branch}/protection/required_status_checks"])
-        required_names = None
-        if bp.returncode == 0 and bp.stdout.strip():
-            try:
-                bp_data = json.loads(bp.stdout)
-                req_set = set(bp_data.get("contexts") or [])
-                for chk in bp_data.get("checks") or []:
-                    ctx = chk.get("context") if isinstance(chk, dict) else None
-                    if ctx:
-                        req_set.add(ctx)
-                if req_set:
-                    required_names = req_set
-            except json.JSONDecodeError:
-                required_names = None
-
-        seen_names = set()
-        checks = []
-        for cr in raw_runs:
-            name = cr.get("name") or ""
-            seen_names.add(name)
-            is_req = True if required_names is None else (name in required_names)
-            checks.append({
-                "name": name,
-                "status": cr.get("status"),
-                "conclusion": cr.get("conclusion"),
-                "required": is_req,
-            })
-        if required_names is not None:
-            for missing_req in sorted(required_names - seen_names):
-                checks.append({
-                    "name": missing_req,
-                    "status": "missing",
-                    "conclusion": "missing",
-                    "required": True,
+        observed: List[dict] = []
+        for page in _parse_paginated_json_objects(res.stdout):
+            for cr in page.get("check_runs") or []:
+                app = cr.get("app") if isinstance(cr.get("app"), dict) else {}
+                observed.append({
+                    "name": cr.get("name") or "",
+                    "status": cr.get("status") or "",
+                    "conclusion": cr.get("conclusion") or "",
+                    "integration_id": app.get("id"),
+                    "source": "check_run",
+                    "updated_at": cr.get("completed_at") or cr.get("started_at") or "",
                 })
+
+        # Also query classic commit statuses (§6).
+        st_res = run_cmd(["gh", "api", "--paginate", f"repos/{args.repo}/commits/{args.commit}/status"])
+        if st_res.returncode == 0 and st_res.stdout.strip():
+            for page in _parse_paginated_json_objects(st_res.stdout):
+                for st in page.get("statuses") or []:
+                    raw_state = (st.get("state") or "").lower()
+                    if raw_state == "success":
+                        st_status, st_conc = "completed", "success"
+                    elif raw_state == "pending":
+                        st_status, st_conc = "in_progress", "pending"
+                    else:
+                        st_status, st_conc = "completed", raw_state or "failure"
+                    observed.append({
+                        "name": st.get("context") or "",
+                        "status": st_status,
+                        "conclusion": st_conc,
+                        "integration_id": None,
+                        "source": "commit_status",
+                        "updated_at": st.get("updated_at") or st.get("created_at") or "",
+                    })
+
+        branch = getattr(args, "branch", None) or "main"
+        req_specs, req_err = _collect_required_ci_specs(args.repo, branch)
+        if req_err is not None:
+            out = {
+                "passed": False,
+                "status": "UNKNOWN_REQUIRED_CHECKS",
+                "reason": req_err,
+                "ready_to_merge": False,
+                "merge_authorized": False,
+            }
+            if args.json:
+                print(json.dumps(out, indent=2))
+            else:
+                print(f"{out['status']}: {out['reason']}")
+            return 2
+
+        checks: List[dict] = []
+        if req_specs:
+            for req in req_specs:
+                matched = _pick_observed_for_requirement(req, observed)
+                if matched is None:
+                    checks.append({
+                        "name": req["context"],
+                        "status": "missing",
+                        "conclusion": "missing",
+                        "required": True,
+                        "source": req["source"],
+                        "integration_id": req.get("integration_id"),
+                    })
+                else:
+                    checks.append({
+                        "name": req["context"],
+                        "status": matched["status"],
+                        "conclusion": matched["conclusion"],
+                        "required": True,
+                        "source": matched["source"],
+                        "integration_id": matched.get("integration_id"),
+                    })
+        else:
+            if not getattr(args, "allow_unprotected", False):
+                out = {
+                    "passed": False,
+                    "status": "NO_REQUIRED_CHECKS",
+                    "reason": f"Branch '{branch}' reports no required status checks (pass --allow-unprotected to evaluate observed checks).",
+                    "ready_to_merge": False,
+                    "merge_authorized": False,
+                }
+                if args.json:
+                    print(json.dumps(out, indent=2))
+                else:
+                    print(f"{out['status']}: {out['reason']}")
+                return 2
+            for obs in observed:
+                checks.append({**obs, "required": True})
         ci_data = {"candidate": args.commit, "checks": checks}
     else:
         print("ERROR: Provide --ci-status-file or both --repo and --commit.", file=sys.stderr)
@@ -1369,7 +1624,6 @@ def cmd_dispatch(args) -> int:
     if budget_warning:
         print(f"WARNING: {budget_warning}", file=sys.stderr)
 
-    receipt_dir.mkdir(parents=True, exist_ok=True)
     receipt_key = plan["launch_key"]
     receipt: Dict[str, object] = {
         "bot": plan["bot"],
@@ -1396,7 +1650,6 @@ def cmd_dispatch(args) -> int:
 
     cb = plan["context_budget"]
     if args.dry_run:
-        atomic_write_json(receipt_dir / f"{receipt_key}.json", receipt)
         if args.json:
             print(json.dumps(receipt, indent=2))
         else:
@@ -1412,6 +1665,8 @@ def cmd_dispatch(args) -> int:
             for step in plan["orca_commands"]:
                 print(f"  $ {' '.join(step)}")
         return 0
+
+    receipt_dir.mkdir(parents=True, exist_ok=True)
 
     orca = resolve_orca_bin()
     worktree_sel = resolve_orca_worktree(orca, workspace, args.worktree or "")
@@ -1602,6 +1857,76 @@ def cmd_wave(args) -> int:
     return 1 if res["blockers"] else 0
 
 
+def cmd_integrate(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    try:
+        res = wave.integrate_job(
+            project_dir, args.job, resolve_orca_bin(), verify_handoff_file, ref=args.ref
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        if args.json:
+            print(json.dumps({"ok": False, "job": args.job, "error": str(error)}, indent=2))
+        else:
+            print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        status = "already verified" if res.get("already_verified") else (
+            "merged + closed" if res.get("merged") else "closed"
+        )
+        print(f"integrated  {res['job']} ({status}) dispatch={res.get('dispatch')}")
+    return 0
+
+
+def cmd_resume(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    refs: Dict[str, str] = {}
+    for pair in args.ref or []:
+        if "=" not in pair:
+            print(f"ERROR: --ref must be JOB=REF, got '{pair}'", file=sys.stderr)
+            return 2
+        k, v = pair.split("=", 1)
+        refs[k.strip()] = v.strip()
+    try:
+        res = wave.resume_project(
+            project_dir, KIT_ROOT, resolve_orca_bin(), verify_handoff_file,
+            refs=refs, dry_run=args.dry_run, item=args.item,
+        )
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        for item in res["integrated"]:
+            print(f"integrated  {item['job']} merged={item['merged']} closed={item['closed']}")
+        for r in res["wave"].get("results") or []:
+            print(f"{r['state']}  {r['job']} ({r['role']}/{r['agent']}) dispatch={r['dispatch']}")
+        for job, reason in res["blockers"]:
+            print(f"blocked  {job}: {reason}")
+    return 1 if res["blockers"] else 0
+
+
+def cmd_cleanup(args) -> int:
+    project_dir = Path(args.project_dir).resolve()
+    try:
+        res = wave.cleanup_worktrees(project_dir, resolve_orca_bin(), only=args.job or None)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(res, indent=2))
+    else:
+        for item in res["removed"]:
+            print(f"removed  {item['job']} {item['worktree']}")
+        for job, why in res["skipped"]:
+            print(f"skip  {job}: {why}")
+        for job, reason in res["blockers"]:
+            print(f"blocked  {job}: {reason}")
+    return 1 if res["blockers"] else 0
+
+
 def cmd_metrics(args) -> int:
     workspace = Path(args.workspace).resolve()
     cfg = bots.load_config(KIT_ROOT)
@@ -1709,24 +2034,8 @@ def cmd_invoke(args) -> int:
     cfg = bots.load_config(KIT_ROOT)
     metrics_rel = str((cfg.get("metrics") or {}).get("path") or ".atlas/metrics.jsonl")
 
-    # §4: Small route NEVER launches a new Orca session, creates a project folder, or runs intake.
+    # §4 / D-3: Small route NEVER launches a new Orca session or writes any workspace files.
     if route == "Small":
-        wall_s = time.monotonic() - t0
-        if getattr(args, "log_metrics", True) and workspace.is_dir():
-            metrics.record_metric(
-                workspace,
-                task_id=f"small-{int(time.time())}",
-                route="Small",
-                bots=["atlas"],
-                dispatches=0,
-                wall_s=wall_s,
-                tokens_in=None,
-                tokens_out=None,
-                files_created=0,
-                review_rounds=0,
-                result="ok",
-                rel_path=metrics_rel,
-            )
         if getattr(args, "json", False):
             print(json.dumps({
                 "route": "Small",
@@ -1865,8 +2174,9 @@ def cmd_coordinate(args) -> int:
 def main() -> int:
     known_subcommands = {
         "doctor", "init", "projects", "status",
-        "verify-approval", "verify-handoff", "reconcile", "check-ci",
-        "fishbone", "bots", "dispatch", "wave", "forge-merge", "metrics", "bench", "intake", "run", "coordinate",
+        "approval", "verify-approval", "verify-handoff", "reconcile", "check-ci",
+        "fishbone", "bots", "dispatch", "wave", "integrate", "resume", "cleanup",
+        "forge-merge", "metrics", "bench", "intake", "run", "coordinate",
     }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
@@ -1995,6 +2305,27 @@ def main() -> int:
     p_wave.add_argument("--json", action="store_true")
     p_wave.set_defaults(func=cmd_wave)
 
+    p_int = sub.add_parser("integrate", help="Idempotently pin, merge, and close one completed job")
+    p_int.add_argument("project_dir")
+    p_int.add_argument("job", help="Fishbone job ID")
+    p_int.add_argument("--ref", help="Worker branch or commit SHA for isolated Forge jobs")
+    p_int.add_argument("--json", action="store_true")
+    p_int.set_defaults(func=cmd_integrate)
+
+    p_res = sub.add_parser("resume", help="Idempotent wake/restart sweep: integrate completed jobs and start newly READY jobs")
+    p_res.add_argument("project_dir")
+    p_res.add_argument("--ref", action="append", help="Optional JOB=REF mapping for isolated Forge jobs (repeatable)")
+    p_res.add_argument("--item", type=int, help="Link each start to this bot item from its bot chat")
+    p_res.add_argument("--dry-run", action="store_true")
+    p_res.add_argument("--json", action="store_true")
+    p_res.set_defaults(func=cmd_resume)
+
+    p_cln = sub.add_parser("cleanup", help="Remove merged worker worktrees once exit is positively verified")
+    p_cln.add_argument("project_dir")
+    p_cln.add_argument("--job", action="append", help="Limit to these job IDs (repeatable)")
+    p_cln.add_argument("--json", action="store_true")
+    p_cln.set_defaults(func=cmd_cleanup)
+
     forge_merge.configure_parser(sub.add_parser("forge-merge", help="Plan and verify a local Forge reconciliation"))
 
     p_met = sub.add_parser("metrics", help="Print median and p90 metrics per route from .atlas/metrics.jsonl")
@@ -2017,6 +2348,11 @@ def main() -> int:
     p_vh.add_argument("--json", action="store_true")
     p_vh.set_defaults(func=cmd_verify_handoff)
 
+    p_app = sub.add_parser("approval", help="Verify ordinary candidate-bound Gauge approval against current HEAD")
+    p_app.add_argument("project_dir", help="Path to project folder")
+    p_app.add_argument("--json", action="store_true")
+    p_app.set_defaults(func=cmd_approval)
+
     p_ver = sub.add_parser("verify-approval", help="Enforceable package-scoped Gauge approval & optional CI gate")
     p_ver.add_argument("project_dir", help="Path to project folder")
     p_ver.add_argument("--package", help="Target deliverable package path (default: FINAL_DELIVERABLE)")
@@ -2031,6 +2367,7 @@ def main() -> int:
     p_ci.add_argument("--commit", help="Commit SHA to query via gh api")
     p_ci.add_argument("--branch", default="main", help="Branch to inspect for required status checks (default: main)")
     p_ci.add_argument("--candidate", help="Required: expected current candidate SHA or manifest digest")
+    p_ci.add_argument("--allow-unprotected", action="store_true", help="Evaluate observed checks when branch positively reports zero required checks")
     p_ci.add_argument("--json", action="store_true")
     p_ci.set_defaults(func=cmd_check_ci)
 

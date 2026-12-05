@@ -4,7 +4,7 @@
   "jobs": [
     {
       "id": "FB-01",
-      "title": "Agree on scoring and tie-break rules",
+      "title": "Define scoring with tie-break rules",
       "owner": "Atlas",
       "needs": {},
       "ac": ["AC-01"],
@@ -31,7 +31,7 @@
     },
     {
       "id": "FB-04",
-      "title": "Assemble and verify the reviewer package",
+      "title": "Assemble the reviewer package",
       "owner": "Atlas",
       "needs": {"FB-02": "Include the ranked sample.", "FB-03": "Include the walkthrough."},
       "ac": ["AC-01", "AC-02"],

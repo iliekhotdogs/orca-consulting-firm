@@ -129,7 +129,10 @@ def _check_scope(repo, plan, tree):
 
 
 def _run(repo, command):
-    result = subprocess.run(command, cwd=repo, shell=True, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(
+        command, cwd=repo, shell=True, capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120,
+    )
     if result.returncode:
         output = result.stderr.strip() or result.stdout.strip()
         raise ValueError(f"Command failed ({result.returncode}): {command}\n{output}")

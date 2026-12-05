@@ -1,0 +1,2 @@
+# Preserve exact byte digests in release-evidence across platforms (no CRLF conversion on Windows).
+release-evidence/** -text
