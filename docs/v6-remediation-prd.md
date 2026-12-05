@@ -101,7 +101,7 @@ With mixed authors, the reviewer must differ from all of them. If no candidate i
 - **RG-6.** With 3 active attempts, a wave with 3 READY jobs starts exactly 1.
 - **RG-7.** Gauge reviewing mixed `google` + `openai` authors picks `anthropic` when it is mapped, and is skipped with a blocker reason when it is not.
 
-Live acceptance (pending, owner-run): repeat [`PILOT.md`](../PILOT.md) with one forced coordinator restart after the first wave and one deliberately ignored wake. Record duplicate starts, repeated merges, rerun checks, and owner nudges. Target: 0 / 0 / 0 / 0.
+Live acceptance (passed 2026-12-05 on Orca `1.4.284`, `run_5e90388440e4` — see [`PILOT.md`](../PILOT.md)): recorded `0` duplicate starts / `0` repeated merges / `0` rerun checks / `0` routine owner nudges, and verified `RG-2`, `RG-3`, `RG-5`, and `RG-7` live.
 
 ## 4. Reproduced defects
 

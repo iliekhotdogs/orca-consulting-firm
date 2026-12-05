@@ -61,3 +61,16 @@ Passed with no owner intervention. Evidence: [`release-evidence/v6-pilot/`](rele
 - **Follow-ups:**
   - Merged worker worktrees stayed open. SKILL step 8 now removes them.
   - Fishbone outputs must sit under `artifacts/`, so code jobs list `artifacts/FB-NN.md` and the code paths go in the work order. That limitation works but could be lifted later.
+
+## Result: live restart & missed-wake recovery pilot (2026-12-05, v6.1)
+
+Passed on live Orca `1.4.284` (`run_5e90388440e4`, disposable repo `/Users/wesleypang/orca/v6-restart-pilot`).
+
+- **Wave 1 (parallel isolated Forge):** `FB-01` (`ctx_647a22588c0e`, `codex`) and `FB-02` (`ctx_8055823a9c99`, `codex`) launched in parallel worktrees pinned to `a5428a33`. Both succeeded in ~90s.
+- **Missed wake & restart replay (`RG-2`, `RG-3`):** Deliberately ignored `FB-01`'s wake and ran `atlas resume` fresh after both settled. Both worker SHAs (`64586f0b`, `f4b0f465`) merged via `--no-ff` by exact SHA. Replaying `atlas resume` after merge skipped re-merging (`merged=False`, `already-ancestor`), closed `FB-01` and `FB-02` mechanically without rerunning checks, and launched `FB-03` (`Quill` / `antigravity`, `ctx_ebd30c39c358`) once. A subsequent `atlas resume` was a complete no-op.
+- **Vendor-independent Gauge guard (`RG-7`):** After `FB-03` (`google`) closed alongside `FB-01`/`FB-02` (`openai`), `atlas resume` refused same-vendor review for `FB-04` (`no independent reviewer vendor (authors: google, openai); create an owner gate`).
+- **Live cleanup guard (`RG-5`):** `atlas cleanup` blocked while `FB-01`/`FB-02` terminals were retained (`liveness=live`). After `orca orchestration worker-release`, `atlas cleanup` removed both worktrees cleanly (`git worktree list` returned only `main`).
+- **Scorecard:** `0` duplicate starts / `0` repeated merges / `0` rerun checks / `0` routine owner nudges; delivered `node --test` suite passed `9/9`.
+- **Live bugs caught and fixed in `bin/atlas_wave.py`:**
+  1. Extracted worktree paths from live Orca's `<repo-uuid>::<abs-path>` `worktreeId` format in `recover_dispatch` and `run_wave`.
+  2. Used exact repo-relative project path exclusions (`:(exclude)<project_rel>/.atlas` and `.atlas-fishbone`) in `integrate_job`'s pre-merge clean-tree check.

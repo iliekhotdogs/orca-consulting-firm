@@ -477,6 +477,18 @@ elif any("required_status_checks" in a for a in args):
         self.assertEqual(auth.returncode, 2)
         self.assertEqual(json.loads(auth.stdout)["status"], "UNKNOWN_REQUIRED_CHECKS")
 
+    def test_live_orca_worktree_id_extraction(self):
+        """Live Orca worker-show encodes worktree path as '<repo-uuid>::<abs-path>'."""
+        sys.path.insert(0, str(KIT_ROOT / "bin"))
+        import atlas_wave
+        payload = {
+            "worker": {"worktreeId": "e9a6130c-e0f1-4780-b5ad-b2919d5255c3::/tmp/wt/fb-01"},
+            "projection": {"workspace": {"id": "e9a6130c-e0f1-4780-b5ad-b2919d5255c3::/tmp/wt/fb-01"}},
+        }
+        self.assertEqual(atlas_wave._extract_worktree_path(payload), "/tmp/wt/fb-01")
+        # Workspace selector without path is ignored
+        self.assertIsNone(atlas_wave._extract_worktree_path({"worktreeId": "uuid::workspace:abc"}))
+
 
 if __name__ == "__main__":
     unittest.main()
