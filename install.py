@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 KIT_ROOT = Path(__file__).resolve().parent
-ASSET_FILES = ("RULES.md", "models.yaml", "atlas.toml", "VERSION")
+ASSET_FILES = ("RULES.md", "models.json", "atlas.json", "VERSION")
 ASSET_DIRS = ("bots", "templates")
 
 

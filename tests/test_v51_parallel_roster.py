@@ -126,7 +126,7 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
     def test_dispatch_delivers_exact_handoff_bytes_to_worker_start(self):
         kit = self.root / "kit"
         shutil.copytree(KIT_ROOT / "bin", kit / "bin", ignore=shutil.ignore_patterns("__pycache__"))
-        for filename in ("atlas.toml", "models.yaml"):
+        for filename in ("atlas.json", "models.json"):
             shutil.copyfile(KIT_ROOT / filename, kit / filename)
         (kit / "bots").mkdir()
         # Dispatch uses a spec file for agents without a scoped terminal launch.

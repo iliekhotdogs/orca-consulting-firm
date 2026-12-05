@@ -190,7 +190,6 @@ def parse_simple_toml(text: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def load_config(kit_root: Path) -> Dict[str, Any]:
-    cfg_path = kit_root / "atlas.toml"
     defaults = {
         "budgets": {
             "small_max_files": 0,
@@ -202,9 +201,14 @@ def load_config(kit_root: Path) -> Dict[str, Any]:
         "intake": {"enabled": False},
         "metrics": {"path": ".atlas/metrics.jsonl"},
     }
-    if not cfg_path.is_file():
+    json_path = kit_root / "atlas.json"
+    toml_path = kit_root / "atlas.toml"
+    if json_path.is_file():
+        parsed = json.loads(json_path.read_text(encoding="utf-8"))
+    elif toml_path.is_file():
+        parsed = parse_simple_toml(toml_path.read_text(encoding="utf-8"))
+    else:
         return defaults
-    parsed = parse_simple_toml(cfg_path.read_text(encoding="utf-8"))
     for sec, vals in defaults.items():
         merged = dict(vals)
         if isinstance(parsed.get(sec), dict):
@@ -214,10 +218,13 @@ def load_config(kit_root: Path) -> Dict[str, Any]:
 
 
 def load_models(kit_root: Path) -> Dict[str, Any]:
-    mp = kit_root / "models.yaml"
-    if not mp.is_file():
-        return {"tiers": {}, "mcp_servers": {}}
-    return parse_simple_yaml(mp.read_text(encoding="utf-8"))
+    jp = kit_root / "models.json"
+    if jp.is_file():
+        return json.loads(jp.read_text(encoding="utf-8"))
+    yp = kit_root / "models.yaml"
+    if yp.is_file():
+        return parse_simple_yaml(yp.read_text(encoding="utf-8"))
+    return {"tiers": {}, "mcp_servers": {}}
 
 
 def parse_tool_base(tool_spec: str) -> str:
@@ -230,26 +237,38 @@ def _sanitize_key(raw: str) -> str:
     return cleaned or uuid.uuid4().hex[:8]
 
 
+def _load_bot_file(path: Path) -> Dict[str, Any]:
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".json":
+        return json.loads(text)
+    return parse_simple_yaml(text)
+
+
 def load_all_bots(kit_root: Path, *, include_optional: bool = False) -> Dict[str, Dict[str, Any]]:
     bots_dir = kit_root / "bots"
     profiles: Dict[str, Dict[str, Any]] = {}
     if not bots_dir.is_dir():
         return profiles
-    for yf in sorted(bots_dir.glob("*.yaml")):
-        data = parse_simple_yaml(yf.read_text(encoding="utf-8"))
-        name = data.get("name") or yf.stem
-        data["_path"] = str(yf)
-        data["_optional"] = False
-        profiles[name] = data
+    for pattern in ("*.json", "*.yaml"):
+        for pf in sorted(bots_dir.glob(pattern)):
+            data = _load_bot_file(pf)
+            name = data.get("name") or pf.stem
+            if name in profiles:
+                continue
+            data["_path"] = str(pf)
+            data["_optional"] = False
+            profiles[name] = data
     if include_optional:
         opt_dir = bots_dir / "optional"
         if opt_dir.is_dir():
-            for yf in sorted(opt_dir.glob("*.yaml")):
-                data = parse_simple_yaml(yf.read_text(encoding="utf-8"))
-                name = data.get("name") or yf.stem
-                data["_path"] = str(yf)
-                data["_optional"] = True
-                if name not in profiles:
+            for pattern in ("*.json", "*.yaml"):
+                for pf in sorted(opt_dir.glob(pattern)):
+                    data = _load_bot_file(pf)
+                    name = data.get("name") or pf.stem
+                    if name in profiles:
+                        continue
+                    data["_path"] = str(pf)
+                    data["_optional"] = True
                     profiles[name] = data
     return profiles
 
@@ -346,7 +365,7 @@ def generate_index(kit_root: Path) -> str:
     lines = [
         "# Bot Index (`bots/INDEX.md`)",
         "",
-        "Generated from `bots/*.yaml`. Atlas reads this index first and loads a full profile only on dispatch.",
+        "Generated from `bots/*.json`. Atlas reads this index first and loads a full profile only on dispatch.",
         "",
     ]
     for name, prof in sorted(profiles.items()):

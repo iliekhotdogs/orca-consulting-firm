@@ -1,0 +1,15 @@
+{
+  "budgets": {
+    "small_max_files": 0,
+    "focused_max_files": 3,
+    "big_max_files_per_job": 4,
+    "big_max_files_per_project": 3,
+    "max_parallel_jobs": 4
+  },
+  "intake": {
+    "enabled": false
+  },
+  "metrics": {
+    "path": ".atlas/metrics.jsonl"
+  }
+}
