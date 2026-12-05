@@ -69,7 +69,7 @@ def atomic_write_text(path: Path, text: str) -> None:
     temp = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False
+            mode="w", encoding="utf-8", newline="\n", dir=path.parent, delete=False
         ) as tmp:
             temp = Path(tmp.name)
             tmp.write(text)
@@ -116,7 +116,7 @@ def append_jsonl(path: Path, record: dict) -> None:
     line = json.dumps(record, sort_keys=True) + "\n"
     with file_lock(path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
+        with path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())

@@ -140,7 +140,8 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
         )
         if start["role"] == "forge" and (parallel or other_forge):
             # The first Git worktree is the registered repo, even in a linked checkout.
-            main = git(repo, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0].removeprefix("worktree ")
+            raw_main = git(repo, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0].removeprefix("worktree ")
+            main = str(Path(raw_main).resolve())
             try:
                 base = git(repo, "symbolic-ref", "--short", "HEAD")
             except subprocess.CalledProcessError:

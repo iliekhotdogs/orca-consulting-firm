@@ -373,12 +373,12 @@ class TestV6Wave(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stderr)
 
         (self.project / "artifacts").mkdir()
-        (self.project / forge["outputs"][0]).write_text("Gemini-authored change")
+        (self.project / forge["outputs"][0]).write_text("Gemini-authored change", encoding="utf-8")
         (self.project / "handoffs").mkdir()
-        (self.project / "handoffs" / "HANDOFF-FB-01.md").write_text(fill_handoff("FB-01", forge["outputs"]))
+        (self.project / "handoffs" / "HANDOFF-FB-01.md").write_text(fill_handoff("FB-01", forge["outputs"]), encoding="utf-8")
         evidence = self.project / "verification" / "evidence" / "FB-01.md"
         evidence.parent.mkdir(parents=True)
-        evidence.write_text("Check: pytest -q\nObserved: 3 passed\nResult: PASS\n")
+        evidence.write_text("Check: pytest -q\nObserved: 3 passed\nResult: PASS\n", encoding="utf-8")
         closed = self.atlas("fishbone", "close", str(self.project), forge["id"])
         self.assertEqual(closed.returncode, 0, closed.stderr)
 

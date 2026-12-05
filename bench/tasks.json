@@ -11,7 +11,7 @@
       "id": "S-02",
       "route": "Small",
       "title": "Verify Small route executes in current session with 0 new Orca sessions",
-      "check": "python3 bin/atlas 'Fix typo in README.md' --json"
+      "check": "python3 bin/atlas \"Fix typo in README.md\" --json"
     },
     {
       "id": "S-03",
