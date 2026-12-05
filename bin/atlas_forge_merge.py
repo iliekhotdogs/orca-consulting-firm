@@ -29,7 +29,8 @@ def _plan(args, state):
             if not run:
                 raise ValueError("A reconciliation launch needs the exact Orca run_id in the input")
             request = str(uuid4())
-            registered_repo = git(repo, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0].removeprefix("worktree ")
+            raw_reg = git(repo, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0].removeprefix("worktree ")
+            registered_repo = str(Path(raw_reg).resolve())
             state["launch"] = {"run": run, "request": request,
                                "title": f'Reconcile {inputs["right"]["job"]} [atlas:{request}]',
                                "repo_selector": f"path:{registered_repo}", "worktree_name": f"forge-merge-{request[:12]}",

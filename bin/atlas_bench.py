@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List
@@ -48,13 +49,18 @@ def run_bench_cli(args, kit_root: Path) -> int:
             files_created = 0
             task_bots = ["plain-cli"]
 
+        run_check = check_cmd
+        if run_check.startswith("python3 "):
+            run_check = f'"{sys.executable}" ' + run_check[len("python3 "):]
         proc = subprocess.run(
-            check_cmd,
+            run_check,
             shell=True,
             cwd=str(kit_root),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         wall_s = time.monotonic() - t0
         passed = proc.returncode == 0

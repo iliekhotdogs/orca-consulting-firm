@@ -10,6 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakebin import write_fake_script
+
 KIT_ROOT = Path(__file__).resolve().parent.parent
 ATLAS_BIN = KIT_ROOT / "bin" / "atlas"
 
@@ -98,8 +101,9 @@ class TestAtlasCoordinator(unittest.TestCase):
     def _write_fake_orca(self):
         # Stable native task/worker responses. Calls are logged so tests assert
         # no duplicate dispatch and no room-message side effects.
-        self.orca.write_text(
-            f"#!{sys.executable}\n"
+        self.orca = write_fake_script(
+            self.fake_bin,
+            "orca",
             "import json, os, sys\n"
             "from pathlib import Path\n"
             "a=sys.argv[1:]\n"
@@ -108,9 +112,9 @@ class TestAtlasCoordinator(unittest.TestCase):
             "tp=Path(os.environ['ATLAS_TEST_TASKS'])\n"
             "with p.open('a', encoding='utf-8') as f: f.write(json.dumps(a)+'\\n')\n"
             "if a[:2] == ['orchestration','task-list']:\n"
-            "  print(json.dumps({'ok':True,'result':{'tasks':json.loads(tp.read_text())}}))\n"
+            "  print(json.dumps({'ok':True,'result':{'tasks':json.loads(tp.read_text(encoding='utf-8'))}}))\n"
             "elif a[:2] == ['orchestration','worker-list']:\n"
-            "  ws=json.loads(wp.read_text())\n"
+            "  ws=json.loads(wp.read_text(encoding='utf-8'))\n"
             "  print(json.dumps({'ok':True,'result':{'workers':ws,'page':{'hasMore':False,'nextCursor':None}}}))\n"
             "elif a[:2] == ['terminal','create']:\n"
             "  print(json.dumps({'ok':True,'result':{'handle':'term_fixture'}}))\n"
@@ -119,21 +123,19 @@ class TestAtlasCoordinator(unittest.TestCase):
             "  print(json.dumps({'ok':True,'result':{'wait':{'satisfied':not blocked,'blockedReason':'agent-trust-workspace' if blocked else None}}}))\n"
             "elif a[:2] == ['orchestration','worker-start']:\n"
             "  get=lambda k: a[a.index(k)+1] if k in a else ''\n"
-            "  ws=json.loads(wp.read_text()); ws.append({'dispatchId':'attempt_fixture','taskId':get('--task'),'runId':get('--run'),'workerState':'running','agentTerminalHandle':get('--terminal'),'projection':{'outcome':'unknown','evidence':{'durable':False},'liveness':{'verdict':'running'}}}); wp.write_text(json.dumps(ws))\n"
+            "  ws=json.loads(wp.read_text(encoding='utf-8')); ws.append({'dispatchId':'attempt_fixture','taskId':get('--task'),'runId':get('--run'),'workerState':'running','agentTerminalHandle':get('--terminal'),'projection':{'outcome':'unknown','evidence':{'durable':False},'liveness':{'verdict':'running'}}}); wp.write_text(json.dumps(ws), encoding='utf-8')\n"
             "  print(json.dumps({'ok':True,'result':{'dispatchId':'attempt_fixture'}}))\n"
             "  if os.environ.get('ATLAS_TEST_LOST_RESPONSE') == '1': sys.exit(1)\n"
             "elif a[:2] == ['orchestration','worker-stop']:\n"
-            "  dispatch=a[a.index('--dispatch')+1]; ws=json.loads(wp.read_text())\n"
+            "  dispatch=a[a.index('--dispatch')+1]; ws=json.loads(wp.read_text(encoding='utf-8'))\n"
             "  for w in ws:\n"
             "    if w['dispatchId']==dispatch:\n"
             "      w['workerState']='stopped'\n"
             "      w['projection']['liveness']['verdict']='exited'\n"
-            "  wp.write_text(json.dumps(ws)); print(json.dumps({'ok':True,'result':{'status':'stopped'}}))\n"
+            "  wp.write_text(json.dumps(ws), encoding='utf-8'); print(json.dumps({'ok':True,'result':{'status':'stopped'}}))\n"
             "else:\n"
             "  print(json.dumps({'ok':True,'result':{}}))\n",
-            encoding="utf-8",
         )
-        self.orca.chmod(self.orca.stat().st_mode | stat.S_IXUSR)
 
     def command(self, action, *args, code=0):
         result = run_atlas("coordinate", action, self.project, *args, "--json", env=self.env)

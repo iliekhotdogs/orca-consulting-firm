@@ -9,6 +9,9 @@ import time
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakebin import write_fake_script
+
 KIT_ROOT = Path(__file__).resolve().parent.parent
 ATLAS = [sys.executable, str(KIT_ROOT / "bin" / "atlas")]
 
@@ -31,9 +34,14 @@ BOARD = {
 FAKE_ORCA = r"""#!/usr/bin/env python3
 import json, os, sys, time
 from pathlib import Path
+from uuid import uuid4
 args = sys.argv[1:]
 verb = args[1]
-log = Path(os.environ["FAKE_ORCA_LOG"])
+log_dir = Path(os.environ["FAKE_ORCA_LOG"])
+log_dir.mkdir(parents=True, exist_ok=True)
+
+def record_call(call_args):
+    (log_dir / f"{time.time_ns()}-{uuid4().hex}.json").write_text(json.dumps(call_args), encoding="utf-8")
 
 def flag(name):
     return args[args.index(name) + 1] if name in args else None
@@ -51,15 +59,13 @@ if verb == "run-create":
 if verb == "worker-start":
     title = flag("--task-title")
     if "--retry-request" not in args:
-        with log.open("a") as f:
-            f.write(json.dumps(args) + "\n")
+        record_call(args)
         respond(state="ready")
         sys.exit()
     job = title.split()[0] if title else flag("--task").removeprefix("task_").upper()
-    intent = log.parent / "projects" / "2026-12-03-greet" / ".atlas" / "wave.json"
-    assert json.loads(intent.read_text())[job]["request_id"] == flag("--retry-request")
-    with log.open("a") as f:
-        f.write(json.dumps(args) + "\n")
+    intent = log_dir.parent / "projects" / "2026-12-03-greet" / ".atlas" / "wave.json"
+    assert json.loads(intent.read_text(encoding="utf-8"))[job]["request_id"] == flag("--retry-request")
+    record_call(args)
     time.sleep(float(os.environ.get("FAKE_DELAY", "0")))
     if os.environ.get("FAKE_LOST") == job:
         sys.exit(1)
@@ -67,7 +73,7 @@ if verb == "worker-start":
             taskId="task_" + job.lower(), run={"id": flag("--run")})
     sys.exit()
 
-launches = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+launches = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(log_dir.glob("*.json"))]
 
 def find_flag(call, name):
     return call[call.index(name) + 1] if name in call else None
@@ -134,9 +140,7 @@ class TestV6Wave(unittest.TestCase):
         (self.project / "FISHBONE.json").write_text(json.dumps(BOARD), encoding="utf-8")
         for job in BOARD["jobs"]:
             (self.project / "orders" / f"{job['id']}.md").write_text("order", encoding="utf-8")
-        fake = root / "orca"
-        fake.write_text(FAKE_ORCA, encoding="utf-8")
-        fake.chmod(0o755)
+        fake = write_fake_script(root / "fakebin", "orca", FAKE_ORCA)
         self.log = root / "orca.log"
         self.env = {**os.environ, "ORCA_CLI_COMMAND": str(fake), "FAKE_ORCA_LOG": str(self.log)}
 
@@ -147,7 +151,7 @@ class TestV6Wave(unittest.TestCase):
         return subprocess.run(ATLAS + list(args), capture_output=True, text=True, env=self.env)
 
     def calls(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(self.log.glob("*.json"))] if self.log.is_dir() else []
 
     def commit_plan(self):
         subprocess.run(["git", "-C", str(self.repo), "add", "-A"], check=True)
@@ -372,12 +376,12 @@ class TestV6Wave(unittest.TestCase):
         self.assertEqual(started.returncode, 0, started.stderr)
 
         (self.project / "artifacts").mkdir()
-        (self.project / forge["outputs"][0]).write_text("Gemini-authored change")
+        (self.project / forge["outputs"][0]).write_text("Gemini-authored change", encoding="utf-8")
         (self.project / "handoffs").mkdir()
-        (self.project / "handoffs" / "HANDOFF-FB-01.md").write_text(fill_handoff("FB-01", forge["outputs"]))
+        (self.project / "handoffs" / "HANDOFF-FB-01.md").write_text(fill_handoff("FB-01", forge["outputs"]), encoding="utf-8")
         evidence = self.project / "verification" / "evidence" / "FB-01.md"
         evidence.parent.mkdir(parents=True)
-        evidence.write_text("Check: pytest -q\nObserved: 3 passed\nResult: PASS\n")
+        evidence.write_text("Check: pytest -q\nObserved: 3 passed\nResult: PASS\n", encoding="utf-8")
         closed = self.atlas("fishbone", "close", str(self.project), forge["id"])
         self.assertEqual(closed.returncode, 0, closed.stderr)
 

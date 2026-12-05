@@ -4,6 +4,7 @@ Keep it under 40 lines. Give paths, not pasted content. `atlas fishbone close` p
 
 - **Workstream / Task ID:** `<FB-ID>`
 - **From:** `<role> (<agent>)`
+- **Commit:** `<40-hex SHA or n/a>`
 - **Applicable AC IDs:** `<AC-01>`
 - **Status:** `COMPLETE` | `BLOCKED`
 
