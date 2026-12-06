@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -396,7 +397,45 @@ def launch(cmd):
     return proc.returncode, decode_receipt(proc.stdout), proc.stdout.strip(), proc.stderr.strip()
 
 
-def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, item=None, review=None):
+def _project_route(project):
+    brief = project / "BRIEF.md"
+    if not brief.is_file():
+        return ""
+    text = brief.read_text(encoding="utf-8", errors="replace")
+    match = re.search(
+        r"^\s*-\s*\*\*(?:Active Route|Current Workflow Mode):\*\*\s*`?([^`\n]+)`?",
+        text,
+        re.MULTILINE | re.IGNORECASE,
+    )
+    return match.group(1).strip() if match else ""
+
+
+def verify_plan_gate(project):
+    """Require a non-blocking qa/PLAN.md before launching a Big wave (R-04)."""
+    if _project_route(project).lower() != "big":
+        return
+    plan_doc = project / "qa" / "PLAN.md"
+    if not plan_doc.is_file():
+        raise ValueError(
+            "Big route requires qa/PLAN.md before launching a wave "
+            "(run Gauge plan check or pass --skip-plan-check)"
+        )
+    text = plan_doc.read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        raise ValueError(
+            "Big route requires a non-empty qa/PLAN.md before launching a wave "
+            "(run Gauge plan check or pass --skip-plan-check)"
+        )
+    if re.search(r"\b(?:CHANGES_REQUIRED|ESCALATE_CIRCUIT_BREAKER)\b|^\s*Result:\s*FAIL\b", text, re.MULTILINE):
+        raise ValueError(
+            "qa/PLAN.md has a blocking/failing verdict; resolve findings before launching a wave "
+            "(or pass --skip-plan-check)"
+        )
+
+
+def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, item=None, review=None, skip_plan_check=False):
+    if not review and not skip_plan_check:
+        verify_plan_gate(project)
     path = project / LEDGER
     if dry_run:
         starts, skipped = plan_wave(project, kit_root, only)
@@ -789,7 +828,7 @@ def cleanup_worktrees(project: Path, orca: str, only=None):
     return {"removed": removed, "skipped": skipped, "blockers": blockers}
 
 
-def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, refs=None, dry_run=False, item=None):
+def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, refs=None, dry_run=False, item=None, skip_plan_check=False):
     """Idempotent wake/restart sweep: integrate completed jobs, then start newly READY jobs (R3)."""
     refs = refs or {}
     path = project / LEDGER
@@ -816,7 +855,7 @@ def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, ref
                     integrated.append(integrate_job(project, job_id, orca, verify_handoff, ref=refs.get(job_id)))
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 blockers.append((job_id, str(error)))
-    wave_result = run_wave(project, kit_root, orca, dry_run=dry_run, item=item)
+    wave_result = run_wave(project, kit_root, orca, dry_run=dry_run, item=item, skip_plan_check=skip_plan_check)
     blockers.extend(wave_result.get("blockers") or [])
     state = fishbone.inspect(project)
     if state["complete"]:
