@@ -1,0 +1,101 @@
+{
+  "outcome": "A user opens src/index.html, uploads samples/sample.csv, and sees its 10 rows rendered in a table.",
+  "open_contracts": [],
+  "outcome_check": "node test/index.e2e.js (headless Chromium: upload samples/sample.csv, assert 10 #preview tbody tr); node test/parser.test.js",
+  "jobs": [
+    {
+      "id": "FB-01",
+      "title": "Document the sample CSV format",
+      "owner": "Scout",
+      "needs": {},
+      "ac": [
+        "AC-01"
+      ],
+      "outputs": [
+        "artifacts/format.md"
+      ],
+      "check": "Confirm artifacts/format.md names every column of samples/sample.csv with its type and the row count."
+    },
+    {
+      "id": "FB-02",
+      "title": "Build the CSV parser module",
+      "owner": "Forge",
+      "needs": {},
+      "ac": [
+        "AC-02"
+      ],
+      "outputs": [
+        "repo:src/parser.js",
+        "repo:test/parser.test.js"
+      ],
+      "check": "node test/parser.test.js"
+    },
+    {
+      "id": "FB-03",
+      "title": "Build the preview table page",
+      "owner": "Forge",
+      "needs": {},
+      "ac": [
+        "AC-01"
+      ],
+      "outputs": [
+        "repo:src/preview.html"
+      ],
+      "check": "Open src/preview.html in a browser and confirm the demo rows render in a table."
+    },
+    {
+      "id": "FB-04",
+      "title": "Wire upload to parser to preview",
+      "owner": "Forge",
+      "needs": {
+        "FB-01": "Use the documented columns.",
+        "FB-02": "Use parseCsv from src/parser.js.",
+        "FB-03": "Reuse the preview table markup."
+      },
+      "ac": [
+        "AC-01"
+      ],
+      "outputs": [
+        "repo:src/index.html",
+        "repo:test/index.e2e.js"
+      ],
+      "check": "node test/index.e2e.js"
+    },
+    {
+      "id": "FB-05",
+      "title": "Publish to GitHub Pages",
+      "owner": "Forge",
+      "needs": {
+        "FB-04": "Publish the wired page."
+      },
+      "ac": [
+        "AC-03"
+      ],
+      "outputs": [
+        "artifacts/release.md"
+      ],
+      "requires": [
+        "release"
+      ],
+      "check": "Open the published Pages URL."
+    }
+  ],
+  "vendors": {
+    "reviewer": {
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "vendor": "anthropic"
+    },
+    "authors": {
+      "forge": "codex",
+      "quill": "antigravity",
+      "scout": "antigravity",
+      "vex": "antigravity"
+    },
+    "available": [
+      "anthropic",
+      "google",
+      "openai"
+    ]
+  }
+}

@@ -1,2 +1,4 @@
-Ran 144 tests in 116.409s
+Python 3.9.6
+git version 2.50.1 (Apple Git-155)
+Ran 147 tests in 148.886s
 OK

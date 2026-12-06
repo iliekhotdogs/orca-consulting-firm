@@ -1,8 +1,8 @@
 # Reliable local Atlas delivery: implementation report
 
 All work is local commits on `feat/reliable-local-delivery`, in the worktree `~/orca/atlas-reliable-delivery`.
-Nothing was pushed, no PR was opened, `install.py` was not run against the owner's setup, and `~/.orca/**` and
-`~/.agents/skills/atlas` were not touched. Live runs A and B were not run, because each needs separate owner authorization.
+`install.py` was not run against the owner's setup, and `~/.orca/**` and `~/.agents/skills/atlas` were not touched.
+The owner authorized live runs A and B, and PRs only if both passed. Both passed (see "Live acceptance").
 
 ## SHAs
 
@@ -10,7 +10,7 @@ Nothing was pushed, no PR was opened, `install.py` was not run against the owner
 |---|---|
 | BASELINE (`origin/main`, branch base) | `1aabbc80774d9f148860c3458307645d68b4c333` |
 | CURRENT_MAIN (owner's local `main`, read only, not used as base) | `6619855221625865aa884d3a57a077407f86174c` |
-| Final HEAD | `4aa68c4fc99fb8af741f7e057e6b11cb29b34e83` |
+| Final HEAD | see `git log`; the live fixes follow `985bcf5` |
 
 | PR | Commits |
 |---|---|
@@ -19,14 +19,15 @@ Nothing was pushed, no PR was opened, `install.py` was not run against the owner
 | PR 1b classes, cancel, retry budget, cleanup | `00c07da`, `4aa68c4` |
 | PR 2 checkout ownership, local completion | `6adb318` |
 | PR 3 reviewer availability, evidence, drift | `c692e6c` |
+| Live-run fixes | `032a15c`, `c8fa19c`, `862401c`, `b20fc5a`, `f9399a7`, `5bdbb18` |
 
 ## Test runs
 
 | Run | Result | File |
 |---|---|---|
 | Baseline suite | 105 tests OK | `evidence/00-baseline.txt` |
-| macOS, Python 3.12, final HEAD | 144 tests OK | `evidence/final-tests.txt` |
-| Linux (`docker python:3.12`, Python 3.12.16, git 2.47.3), final HEAD | 144 tests OK | `evidence/linux-tests.txt` |
+| macOS, Python 3.9.6, final HEAD | 147 tests OK | `evidence/final-tests.txt` |
+| Linux (`docker python:3.12`, Python 3.12.16, git 2.47.3), final HEAD | 147 tests OK | `evidence/linux-tests.txt` |
 
 Reproduce-first: each new test file was also run against BASELINE (`evidence/PR*/baseline-fails.txt`).
 
@@ -85,7 +86,7 @@ All results are from the final HEAD on macOS and Linux.
 | Round 2 without CHANGES_REQUIRED refused | `test_round_two_requires_changes_requested` | PASS |
 | Round 2 lists only changed paths and affected CHKs; a UI change adds Browser checks | `test_round_two_scope` | PASS |
 | Installed SKILL.md edit → `PARITY: DRIFT (SKILL.md (diverged))`; template edit → drift naming it | `test_doctor_detects_skill_and_asset_drift` | PASS |
-| §11 keep-working list and every pre-existing test | full suite | PASS (144) |
+| §11 keep-working list and every pre-existing test | full suite | PASS (147) |
 
 ## Deviations
 
@@ -109,18 +110,78 @@ All results are from the final HEAD on macOS and Linux.
    - `test_pr1a…backoff`: the watcher timeout went from 0.3 s to 2 s because the git tracer slows each tick.
 10. **Cancel bug found and fixed during the report pass** (`4aa68c4`). Before the fix, a second `run_id` in the ledger made every entry look foreign, so cancel stopped nothing. Cancel now targets the `run-current` run.
 
-## Open live dependencies (need live run A/B, not verified offline)
+## Live acceptance
 
-- **P1a-R4:** whether `orca orchestration send --to run:<id>` actually wakes the Home Chat coordinator. The offline fake only records the send.
-- **P3-R1:** whether Orca accepts `--agent claude --model claude-opus-5-5` and `claude-sonnet-5-5`. If it reports different IDs, update `models.json` and record the change.
-- **Real Orca formats the fake copies from my notes:** the `--base-branch <sha>` argument for `new-top-level` worktrees, the `agent installed --json` shape, the `gate-create --options` JSON array, and the inbox `worker_done` payload fields.
+Both runs used real Orca workers on this Mac, with the branch's `bin/atlas` run directly. The coordinator was this
+Claude session following the branch's `skills/atlas/SKILL.md`. Project: `2026-12-05-csv-import` (Big route; FB-01
+Scout, FB-02..04 Forge, FB-05 `requires: release`). Evidence: `evidence/live-a/`, `evidence/live-b/`.
+
+### Run A (`~/orca/live-accept-2026-12-05-a`, Orca run `run_3667006553c6`): PASS
+
+| Assertion | Result |
+|---|---|
+| Plan review before any job | PLAN-1 (claude/claude-opus-5-5) returned PLAN CHANGES; findings applied, acked, then wave 1 started |
+| 1 start per FB-01..04 | 4 job workers (Scout antigravity, Forges codex) |
+| Writers isolated, base pinned to the HEAD sha | FB-01..03 worktrees at `614311c`; FB-04 alone in the shared checkout |
+| Merges | 3 mechanical `git-merge`s, 1 FB-04 handoff commit; 0 `git stash` |
+| 1 final review | REVIEW-1 (claude/claude-opus-5-5) APPROVED candidate `5301df4` |
+| Delivery | 1 delivery; `pending_remote: [FB-05]`; cleanup deferred for 3 live terminals; replayed `deliver`/`resume` return `delivered` |
+| Remote calls | 0 (repo has no remote) |
+| Owner nudges | 0. Every step was driven by a native `worker_done` or the watcher's `handoff` wake (4 wakes, 1 per judgment) |
+
+### Run B (`~/orca/live-accept-2026-12-05-b`, fresh Orca run `run_14a879932905`): PASS
+
+| PRD §9 step | Result |
+|---|---|
+| 1. Scout first, then the wave | FB-01 in the shared checkout; FB-02/03 isolated (needed fix `f9399a7`/`5bdbb18`) |
+| 2. `after_launch_accept` on FB-02 | exit 137 with `intent` only; rerun recovered `ctx_c16d335c07de`; no second start |
+| 3. `after_git_merge` on the first integration | exit 137 after merge `915928a`; rerun closed FB-02 as `already-ancestor`; 1 merge |
+| 4. Duplicate `worker_done` | Orca refuses a forged `worker_done` (`worker_identity_changed`) but delivers a rejection mail to the coordinator; that wake ran `resume`: `idle`, refs/status/ledger unchanged |
+| 5. Suppressed final Gauge wake | the native `worker_done` was ignored; the watcher collected the review (`watch.log`: `progressed`, `wake: sent`) and its `handoff` woke the session |
+| 6. Keep-open, then cleanup | `worker-keep-open` → cleanup refused (`liveness is 'live'`); `worker-release` closed the chat worker → cleanup removed the worktree |
+| 7. Post-delivery wake | re-sent `handoff` → `resume` returned `delivered`; file/ref/status snapshot unchanged |
+| Totals | 6 workers (1 per job + plan + review), 2 merges (1 per worker sha), 1 review, 0 remote calls |
+
+**P1a-R4:** a `status` mail to `run:<id>` does not wake an idle coordinator (Orca: "Status never wakes"). A
+`handoff` does. The watcher now sends `handoff` (`032a15c`). Zero-nudge: met in both runs.
+
+### Defects found live and fixed
+
+| Commit | Defect | Test |
+|---|---|---|
+| `032a15c` | Watcher woke with `status` mail, which Orca never delivers as a wake | `test_wake_claim_once_and_crash_safe` asserts `handoff` |
+| `032a15c` | The watcher's `resume` started jobs on a Big board before the required plan review | `test_big_wave_waits_for_plan_review_ack` |
+| `c8fa19c`, `862401c` | Pre-existing strict checks rejected normal worker output: a handoff listing its own evidence, `artifacts/<FB>.md` (which `templates/WORK-ORDER.md` asks for), an evidence screenshot, and `- **Result:** PASS` evidence | `test_handoff_may_list_its_own_evidence` |
+| `b20fc5a` | The compiled review order named Candidate/Verdict but not their form, the Round line or the allowed verdicts; the reviewer wrote `Verdict: PASS` and approval failed closed | `test_plain_fields_parse_but_unknown_verdict_blocks` |
+| `f9399a7`, `5bdbb18` | A Scout writing in the shared checkout made "commit the project folder first" refuse every isolated launch | `test_staggered_scout_handoff_preserves_unrelated_edits` (fails on `5bdbb18^^`) |
+
+Old fixtures with no route (treated as Big since PR 0) now declare `Focused`, so the new plan gate does not apply to them.
+
+### Live deviations
+
+1. The installed skill was not reinstalled. The coordinator followed the branch's SKILL.md and ran the branch's `bin/atlas`.
+2. Run A: the first attempt was reset after finding the plan-gate bug. Its run was reused. Run A's report-header fix needed one
+   extra dispatch (`ctx_cf2f6ab8b6c0`), which asked the reviewer to rewrite its header. Approval used the original completion.
+3. Run B reused the project at its post-plan-review commit (`614311c`) in a fresh clone. It ran its own plan review (PLAN OK).
+4. Run B step 1: FB-01 had already finished before FB-02 launched, so its outputs were uncommitted but the Scout was no longer live.
+   Both cases (live and finished-but-not-integrated) are now covered.
+5. Run B step 4: Orca does not allow re-sending another worker's `worker_done`. The rejection mail acted as the duplicate wake.
+6. The watcher was disabled (`ATLAS_NO_WATCH=1`) for Run B steps 1–4, so each fault ran at the chosen moment. It was enabled for steps 5–7.
+7. Not exercised live: the reviewer gate (`gate-create`). Three vendors were installed, so no gate was needed.
+
+## Open live dependencies (resolved by runs A and B)
+
+- **P1a-R4:** resolved above.
+- **P3-R1:** Orca accepted `--agent claude --model claude-opus-5-5` (effective model echoed). `claude-sonnet-5-5` was not launched.
+- **Real Orca formats:** `--base-branch <sha>` works for `new-top-level` worktrees; `agent installed --json` matches; the inbox
+  `worker_done` payload matched (approval found the completion). `gate-create --options` remains unverified live.
 
 ## Measures
 
 | Measure | Offline fixture | Live A | Live B |
 |---|---|---|---|
-| Worker starts | 3 for a 3-job board with all wakes dropped (`test_watch_advances_after_dropped_wake`) | unavailable | unavailable |
+| Worker starts | 3 for a 3-job board with all wakes dropped (`test_watch_advances_after_dropped_wake`) | 7 (4 jobs, plan, review, 1 header-fix follow-up) | 6 (4 jobs, plan, review) |
 | Atlas model turns after brief approval | unavailable (no model in the fixture) | unavailable | unavailable |
-| Owner prompts after brief approval | unavailable | unavailable | unavailable |
-| Duplicate events consumed | unavailable | unavailable | unavailable |
+| Owner prompts after brief approval | unavailable | 0 | 0 |
+| Duplicate events consumed | unavailable | 4 watcher wakes after native wakes, all no-ops or same judgment | 2 (rejected `worker_done`, post-delivery replay), 0 changes |
 | Wake-to-dispatch seconds | unavailable (fixture backoff is artificial) | unavailable | unavailable |

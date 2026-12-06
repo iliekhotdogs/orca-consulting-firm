@@ -1,0 +1,38 @@
+{
+  "wakes": {
+    "plan_done:PLAN-1:ctx_e46fcf192065": {
+      "state": "sent",
+      "at": 1796531361.483928,
+      "request_id": "9a02872a-7e0a-42cc-a7c3-07a90aead5b6"
+    },
+    "blocker:FB-01:ctx_e5a11c6ed8a8": {
+      "state": "sent",
+      "at": 1796531463.443712,
+      "request_id": "ecf30835-0561-4a6a-9bb7-40139b9638a5"
+    },
+    "outcome_ready:232bf70e43ea260a429951025bba8bcd445e80c0": {
+      "state": "sent",
+      "at": 1796532012.125786,
+      "request_id": "7c0eb9f6-1e49-4e81-8401-3289afcde2b6"
+    },
+    "review_done:REVIEW-1:ctx_589d9dc86e46": {
+      "state": "sent",
+      "at": 1796532079.255162,
+      "request_id": "04a78595-b48f-4924-b845-29912932bed3"
+    }
+  },
+  "acked": {
+    "plan_done:PLAN-1:ctx_e46fcf192065": "2026-12-06T04:30:11.708870+00:00",
+    "review_done:REVIEW-1:ctx_589d9dc86e46": "2026-12-06T04:47:49.523424+00:00"
+  },
+  "delivery": {
+    "candidate": "5301df4f8eabb04933828ce9be541a7464e9b56c",
+    "outcome_receipt": "b5856b297c565a6aa87f8133de38da300e22d66ab004467bdac42bfc83f0ab40",
+    "approval": {
+      "key": "REVIEW-1",
+      "dispatch": "ctx_589d9dc86e46",
+      "report_digest": "71e8671b6366b11d1a2b89558c23492903ebeced4216b315794edaf3c456454f"
+    },
+    "at": "2026-12-06T04:47:50.976132+00:00"
+  }
+}

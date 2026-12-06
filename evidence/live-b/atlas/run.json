@@ -1,0 +1,24 @@
+{
+  "acked": {
+    "plan_done:PLAN-1:ctx_ef0c7fc8388c": "2026-12-06T04:49:48.298398+00:00",
+    "outcome_ready:6bb4d5a1649c9dce21702aefea73483513906808": "2026-12-06T05:00:26.109920+00:00",
+    "review_done:REVIEW-1:ctx_8a3ba97eeb18": "2026-12-06T05:02:46.187314+00:00"
+  },
+  "wakes": {
+    "review_done:REVIEW-1:ctx_8a3ba97eeb18": {
+      "state": "sent",
+      "at": 1796533358.9555929,
+      "request_id": "a26d0e4b-a71f-441a-a089-13e03ad30352"
+    }
+  },
+  "delivery": {
+    "candidate": "03b6c088f3f2e01a12ee4f07cf1a6b3215d9cbc7",
+    "outcome_receipt": "a9ccd3c1acf89e0bcbba2cea8718067cb3f8fd5567afbbc1086c29a6d8d681f6",
+    "approval": {
+      "key": "REVIEW-1",
+      "dispatch": "ctx_8a3ba97eeb18",
+      "report_digest": "fa4c1f288f0bcbd56ac52152be291443e7802ca8cfd39c20f564760bf0d7c597"
+    },
+    "at": "2026-12-06T05:03:33.130485+00:00"
+  }
+}
