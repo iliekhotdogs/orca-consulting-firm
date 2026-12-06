@@ -250,6 +250,31 @@ def list_workers(orca, run):
         args = ["--run", run, "--cursor", cursor]
 
 
+def _extract_worktree_path(payload):
+    """Extract a local worktree path from Orca worker-start or worker-show payloads."""
+    if not isinstance(payload, dict):
+        return None
+    wt_info = payload.get("worktree") if isinstance(payload.get("worktree"), dict) else {}
+    for direct in (payload.get("worktreePath"), wt_info.get("path")):
+        if isinstance(direct, str) and direct.strip():
+            return direct.strip()
+    worker = payload.get("worker") if isinstance(payload.get("worker"), dict) else {}
+    projection = payload.get("projection") if isinstance(payload.get("projection"), dict) else {}
+    workspace = projection.get("workspace") if isinstance(projection.get("workspace"), dict) else {}
+    term_res = payload.get("terminalResource") if isinstance(payload.get("terminalResource"), dict) else {}
+    for wt_id in (
+        payload.get("worktreeId"),
+        worker.get("worktreeId"),
+        workspace.get("id"),
+        term_res.get("worktreeId"),
+    ):
+        if isinstance(wt_id, str) and "::" in wt_id:
+            candidate = wt_id.split("::", 1)[1].strip()
+            if candidate and not candidate.startswith("workspace:"):
+                return candidate
+    return None
+
+
 def recover_dispatch(orca, project, job, entry):
     """Resolve an attempt using bound IDs or the unique native task title."""
     run, task, dispatch = (entry.get(field) for field in ("run_id", "task_id", "dispatch"))
@@ -322,9 +347,21 @@ def recover_dispatch(orca, project, job, entry):
     if (native.get("id"), native.get("runId"), native.get("taskId")) != (latest, run, row["id"]):
         raise ValueError(f"dispatch {latest} does not match the exact task in {run}")
     projection = observation.get("projection") or {}
-    return {"run_id": run, "task_id": row["id"], "dispatch": latest,
-            "dispatch_status": native.get("status"), "outcome": projection.get("outcome"),
-            "liveness": (projection.get("liveness") or {}).get("verdict")}
+    recovered = {
+        "run_id": run,
+        "task_id": row["id"],
+        "dispatch": latest,
+        "dispatch_status": native.get("status"),
+        "outcome": projection.get("outcome"),
+        "liveness": (projection.get("liveness") or {}).get("verdict"),
+    }
+    wt_path = _extract_worktree_path(observation)
+    if wt_path:
+        recovered["worktree_path"] = wt_path
+    provider_model = (projection.get("provider") or {}).get("model")
+    if provider_model and not entry.get("model"):
+        recovered["model"] = provider_model
+    return recovered
 
 
 def launch(cmd):
@@ -457,7 +494,7 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                         and entry.get("retry_of") != identity["dispatch"]):
                     entry.update(identity, state=state)
                     wt_info = response.get("worktree") if isinstance(response.get("worktree"), dict) else {}
-                    wt_path = response.get("worktreePath") or wt_info.get("path")
+                    wt_path = _extract_worktree_path(response)
                     wt_branch = response.get("branch") or wt_info.get("branch")
                     if wt_path:
                         entry["worktree_path"] = wt_path
@@ -577,7 +614,16 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
                 entry["integration"] = integ
                 save()
             else:
-                dirty = git(repo, "status", "--porcelain", "--", ".", ":(exclude).atlas", ":(exclude)projects/*/.atlas")
+                try:
+                    proj_rel = project.resolve().relative_to(repo).as_posix()
+                except ValueError:
+                    proj_rel = ""
+                excludes = [":(exclude).atlas"]
+                if proj_rel and proj_rel != ".":
+                    excludes.extend([f":(exclude){proj_rel}/.atlas", f":(exclude){proj_rel}/.atlas-fishbone"])
+                else:
+                    excludes.append(":(exclude).atlas-fishbone")
+                dirty = git(repo, "status", "--porcelain", "--", ".", *excludes)
                 if dirty:
                     raise ValueError(f"{job_id}: checkout has uncommitted changes before merge")
                 git(repo, "merge", "--no-ff", "--no-edit", worker_sha)

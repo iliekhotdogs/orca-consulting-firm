@@ -126,7 +126,7 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
     def test_dispatch_delivers_exact_handoff_bytes_to_worker_start(self):
         kit = self.root / "kit"
         shutil.copytree(KIT_ROOT / "bin", kit / "bin", ignore=shutil.ignore_patterns("__pycache__"))
-        for filename in ("atlas.toml", "models.yaml"):
+        for filename in ("atlas.json", "models.json"):
             shutil.copyfile(KIT_ROOT / filename, kit / filename)
         (kit / "bots").mkdir()
         # Dispatch uses a spec file for agents without a scoped terminal launch.
@@ -219,17 +219,24 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         ], env=env)
         self.assertEqual(r3.returncode, 0, r3.stderr)
 
-    def test_lean_5_role_roster_and_flat_dispatch_lint_rule(self):
+    def test_lean_4_role_roster_and_flat_dispatch_lint_rule(self):
         r_list = run_atlas(["bots", "list", "--json"])
         self.assertEqual(r_list.returncode, 0, r_list.stderr)
         active = json.loads(r_list.stdout)
-        self.assertEqual(set(active.keys()), {"atlas", "forge", "gauge", "quill", "scout"})
+        self.assertEqual(set(active.keys()), {"atlas", "forge", "gauge", "scout"})
 
         r_all = run_atlas(["bots", "list", "--all", "--json"])
         self.assertEqual(r_all.returncode, 0, r_all.stderr)
         all_bots = json.loads(r_all.stdout)
-        self.assertIn("vex", all_bots)
-        self.assertTrue(all_bots["vex"]["_optional"])
+        for opt in ("quill", "vex"):
+            self.assertIn(opt, all_bots)
+            self.assertTrue(all_bots[opt]["_optional"])
+
+        # Legacy dispatch emits deprecation warning on stderr without breaking --json stdout
+        r_dep = run_atlas(["dispatch", "forge", "--workspace", str(self.root), "--job", "FB-DEP", "--dry-run", "--json"])
+        self.assertEqual(r_dep.returncode, 0, r_dep.stderr)
+        self.assertIn("DEPRECATION WARNING", r_dep.stderr)
+        self.assertIn("atlas wave", r_dep.stderr)
 
         # Lint must reject a second active dispatcher
         fake_kit = self.root / "fake_kit_flat"

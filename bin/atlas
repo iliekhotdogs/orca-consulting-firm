@@ -180,7 +180,7 @@ def _check_skill_parity() -> Tuple[str, List[str]]:
     if not skill_dir.exists():
         return "NOT_INSTALLED", []
     drifted: List[str] = []
-    for rel in ("RULES.md", "models.yaml", "bots/INDEX.md", "VERSION"):
+    for rel in ("RULES.md", "models.json", "atlas.json", "bots/INDEX.md", "VERSION"):
         src = KIT_ROOT / rel
         dst = skill_dir / rel
         if not src.is_file():
@@ -370,7 +370,15 @@ def verify_handoff_file(project_dir: Path, handoff_path: Path, expected_outputs:
 
     checked_outputs = []
     for rel in all_required:
-        fp = (project_dir / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
+        if rel.startswith(fishbone.REPO_PREFIX):
+            try:
+                fp = fishbone.resolve_output_path(project_dir, rel)
+            except ValueError as err:
+                issues.append(str(err))
+                checked_outputs.append({"path": rel, "exists": False, "size": 0})
+                continue
+        else:
+            fp = (project_dir / rel).resolve() if not Path(rel).is_absolute() else Path(rel)
         if not fp.exists():
             issues.append(f"Missing expected output file: {rel}")
             checked_outputs.append({"path": rel, "exists": False, "size": 0})
@@ -1564,6 +1572,10 @@ def _find_worktree_conflict(receipt_dir: Path, bot_name: str, worktree_sel: str,
 
 
 def cmd_dispatch(args) -> int:
+    print(
+        "DEPRECATION WARNING: 'atlas dispatch' is deprecated; use 'atlas wave' / 'atlas resume' instead.",
+        file=sys.stderr,
+    )
     workspace = Path(args.workspace).resolve()
     cfg = bots.load_config(KIT_ROOT)
     budgets = cfg.get("budgets") or {}
@@ -2143,6 +2155,10 @@ def cmd_bench(args) -> int:
 
 
 def cmd_coordinate(args) -> int:
+    print(
+        "DEPRECATION WARNING: 'atlas coordinate' is deprecated; use 'atlas resume' / 'atlas wave' instead.",
+        file=sys.stderr,
+    )
     import atlas_coordinator as coordinator
     from atlas_coordinator_orca import OrcaRuntime
 
@@ -2224,7 +2240,7 @@ def main() -> int:
     p_rec.add_argument("--json", action="store_true")
     p_rec.set_defaults(func=cmd_reconcile)
 
-    p_coord = sub.add_parser("coordinate", help="Advance an explicitly bound Fishbone plan")
+    p_coord = sub.add_parser("coordinate", help="[DEPRECATED: use 'atlas resume'] Advance an explicitly bound Fishbone plan")
     coord_commands = p_coord.add_subparsers(dest="coordinate_command", required=True)
     for name, help_text in [
         ("tick", "Reconcile native results and advance eligible work"),
@@ -2277,7 +2293,7 @@ def main() -> int:
         bp.add_argument("--json", action="store_true")
         bp.set_defaults(func=cmd_bots)
 
-    p_disp = sub.add_parser("dispatch", help="Launch a capability-scoped bot worker via Orca")
+    p_disp = sub.add_parser("dispatch", help="[DEPRECATED: use 'atlas wave'] Launch a capability-scoped bot worker via Orca")
     p_disp.add_argument("bot", nargs="?", help="Bot profile name (e.g., forge, scout, gauge)")
     p_disp.add_argument("--workspace", default=".", help="Workspace directory")
     p_disp.add_argument("--job", help="Fishbone job ID (e.g., FB-01)")

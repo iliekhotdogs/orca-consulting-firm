@@ -1,0 +1,29 @@
+{
+  "name": "scout",
+  "role": "Researcher; gathers primary sources and citations under artifacts/.",
+  "agent": "antigravity",
+  "model": "fast",
+  "tools": {
+    "allow": [
+      "Read",
+      "Glob",
+      "Grep",
+      "WebSearch",
+      "WebFetch",
+      "Write(artifacts/**)"
+    ],
+    "deny": [
+      "Edit"
+    ]
+  },
+  "mcp": [],
+  "skills": [
+    "source-driven-development"
+  ],
+  "context": [
+    "{job.work_order}",
+    "{job.inputs}"
+  ],
+  "prompt": "Answer the work order's question from primary sources. Quote and link every claim.\nWrite only your assigned artifacts/ file. Say what you could not confirm.\nWrite the handoff, report with worker_done. Stop.\n",
+  "writes_scope": "artifacts/"
+}
