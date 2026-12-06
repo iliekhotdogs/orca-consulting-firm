@@ -1,6 +1,6 @@
 # Bot Index (`bots/INDEX.md`)
 
-Generated from `bots/*.yaml`. Atlas reads this index first and loads a full profile only on dispatch.
+Generated from `bots/*.json`. Atlas reads this index first and loads a full profile only on dispatch.
 
 - **atlas** (codex/deep) — Coordinator; scopes the goal, plans the Fishbone, starts fresh Orca workers, integrates, delivers. — tools: `Read, Glob, Grep, Write(projects/**), Edit(projects/**), Bash(atlas *), Bash(orca orchestration*), Bash(git *)`
 - **forge** (codex/balanced) — Builder; code, tests, Python analysis, and frontend for one Fishbone job. — tools: `Read, Edit, Write, Glob, Grep, Bash(pytest*), Bash(npm *), Bash(npx *), Bash(python3 *), Bash(git diff*), Bash(git status*), Bash(git add*), Bash(git commit*)`

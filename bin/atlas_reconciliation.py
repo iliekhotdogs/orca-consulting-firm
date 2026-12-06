@@ -108,7 +108,7 @@ def render_order(plan, *, kit_root=KIT_ROOT):
         )
     template = Template((kit_root / "templates" / "RECONCILIATION.md").read_text(encoding="utf-8"))
     return template.substitute(
-        forge=kit_root / "bots" / "forge.yaml", inputs="\n".join(inputs),
+        forge=kit_root / "bots" / "forge.json", inputs="\n".join(inputs),
         paths="\n".join(f"- `{path}`" for path in plan["paths"]),
         target=plan["parents"][0], incoming=plan["parents"][1],
         integration_check=plan["integration_check"],

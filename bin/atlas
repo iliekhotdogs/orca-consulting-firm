@@ -180,7 +180,7 @@ def _check_skill_parity() -> Tuple[str, List[str]]:
     if not skill_dir.exists():
         return "NOT_INSTALLED", []
     drifted: List[str] = []
-    for rel in ("RULES.md", "models.yaml", "bots/INDEX.md", "VERSION"):
+    for rel in ("RULES.md", "models.json", "atlas.json", "bots/INDEX.md", "VERSION"):
         src = KIT_ROOT / rel
         dst = skill_dir / rel
         if not src.is_file():

@@ -1,0 +1,25 @@
+{
+  "tiers": {
+    "fast": {
+      "antigravity": "gemini-4-hydrogen-medium",
+      "codex": "gpt-5.1-codex-mini",
+      "gemini": "gemini-2.5-flash"
+    },
+    "balanced": {
+      "antigravity": "gemini-4-carbon-medium",
+      "codex": "gpt-5.3-codex",
+      "gemini": "gemini-2.5-pro"
+    },
+    "deep": {
+      "antigravity": "gemini-4-neon-high",
+      "codex": "gpt-5.3-codex",
+      "gemini": "gemini-2.5-pro"
+    },
+    "review-xvendor": {
+      "antigravity": "gemini-4-neon-high",
+      "codex": "gpt-5.3-codex",
+      "gemini": "gemini-2.5-pro"
+    }
+  },
+  "mcp_servers": {}
+}
