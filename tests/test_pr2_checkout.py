@@ -28,7 +28,14 @@ class CheckoutTests(unittest.TestCase):
         self.rig = rig = Rig(scout_board())
         self.assertEqual(rig.atlas("wave", rig.project, "--job", "FB-01").returncode, 0)
         self.assertFalse(rig.ledger()["FB-01"]["isolated"])
-        rig.atlas("wave", rig.project)
+        # Live run B: the Scout writes into the shared checkout before the next wave starts.
+        early = rig.project / "artifacts" / "sources.md"
+        early.parent.mkdir(parents=True, exist_ok=True)
+        early.write_text("draft", encoding="utf-8")
+        (rig.project / "qa").mkdir(exist_ok=True)
+        (rig.project / "qa" / "PLAN-1.md").write_text("plan report", encoding="utf-8")
+        second = rig.atlas("wave", rig.project)
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         ledger = rig.ledger()
         # The Scout is still writing to the shared checkout, so each new Forge gets its own worktree.
         self.assertTrue(ledger["FB-02"]["isolated"] and ledger["FB-03"]["isolated"])
