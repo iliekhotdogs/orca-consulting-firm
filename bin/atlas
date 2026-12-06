@@ -1564,6 +1564,10 @@ def _find_worktree_conflict(receipt_dir: Path, bot_name: str, worktree_sel: str,
 
 
 def cmd_dispatch(args) -> int:
+    print(
+        "DEPRECATION WARNING: 'atlas dispatch' is deprecated; use 'atlas wave' / 'atlas resume' instead.",
+        file=sys.stderr,
+    )
     workspace = Path(args.workspace).resolve()
     cfg = bots.load_config(KIT_ROOT)
     budgets = cfg.get("budgets") or {}
@@ -2143,6 +2147,10 @@ def cmd_bench(args) -> int:
 
 
 def cmd_coordinate(args) -> int:
+    print(
+        "DEPRECATION WARNING: 'atlas coordinate' is deprecated; use 'atlas resume' / 'atlas wave' instead.",
+        file=sys.stderr,
+    )
     import atlas_coordinator as coordinator
     from atlas_coordinator_orca import OrcaRuntime
 
@@ -2224,7 +2232,7 @@ def main() -> int:
     p_rec.add_argument("--json", action="store_true")
     p_rec.set_defaults(func=cmd_reconcile)
 
-    p_coord = sub.add_parser("coordinate", help="Advance an explicitly bound Fishbone plan")
+    p_coord = sub.add_parser("coordinate", help="[DEPRECATED: use 'atlas resume'] Advance an explicitly bound Fishbone plan")
     coord_commands = p_coord.add_subparsers(dest="coordinate_command", required=True)
     for name, help_text in [
         ("tick", "Reconcile native results and advance eligible work"),
@@ -2277,7 +2285,7 @@ def main() -> int:
         bp.add_argument("--json", action="store_true")
         bp.set_defaults(func=cmd_bots)
 
-    p_disp = sub.add_parser("dispatch", help="Launch a capability-scoped bot worker via Orca")
+    p_disp = sub.add_parser("dispatch", help="[DEPRECATED: use 'atlas wave'] Launch a capability-scoped bot worker via Orca")
     p_disp.add_argument("bot", nargs="?", help="Bot profile name (e.g., forge, scout, gauge)")
     p_disp.add_argument("--workspace", default=".", help="Workspace directory")
     p_disp.add_argument("--job", help="Fishbone job ID (e.g., FB-01)")
