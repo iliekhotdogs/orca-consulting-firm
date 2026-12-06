@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness import Rig, board, forge, git
+from harness import Rig, board, forge, git, handoff_text
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
 import atlas_fishbone as fishbone  # noqa: E402
@@ -65,6 +65,18 @@ class CheckoutTests(unittest.TestCase):
         result, data = rig.json("resume", rig.project, "--json")
         self.assertTrue(any("overlap the merge" in why for _job, why in data["blockers"]), data["blockers"])
         self.assertEqual(target.read_text(), "owner edit")
+
+    def test_handoff_may_list_its_own_evidence(self):
+        # Live run A: a Scout listed verification/evidence/FB-01.md under its outputs.
+        self.rig = rig = Rig(board(forge("FB-01")))
+        rig.atlas("wave", rig.project)
+        rig.work("FB-01", status="dispatched", live=True)
+        outputs = rig.job("FB-01")["outputs"] + ["verification/evidence/FB-01.md"]
+        (rig.project / "handoffs" / "HANDOFF-FB-01.md").write_text(handoff_text("FB-01", outputs), encoding="utf-8")
+        rig.set_dispatch(rig.ledger()["FB-01"]["dispatch"], "completed", False)
+        result, data = rig.json("resume", rig.project, "--json")
+        self.assertEqual(data["blockers"], [])
+        self.assertEqual(rig.ledger()["FB-01"]["integration"]["state"], "closed")
 
     def test_isolated_base_pinned_to_sha(self):
         self.rig = rig = Rig(board(forge("FB-01"), forge("FB-02")))

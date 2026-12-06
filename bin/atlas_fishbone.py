@@ -422,7 +422,9 @@ def verification_proof(project, ident, verify_handoff, attempt=None, *, state=No
     result = verify_handoff(project, handoff)
     if not result["verified"]:
         raise ValueError("; ".join(result["issues"]))
-    if {item["path"] for item in result["checked_outputs"]} != set(job["outputs"]):
+    # Workers often list their own evidence file as an output; it is bookkeeping, not scope creep.
+    listed = {item["path"] for item in result["checked_outputs"]} - {evidence_path(ident), handoff_path(ident)}
+    if listed != set(job["outputs"]):
         raise ValueError(f"Handoff for {ident} includes outputs outside the plan")
     verify_evidence(project, evidence_path(ident), job["check"])
     return proof
