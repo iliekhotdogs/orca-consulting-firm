@@ -35,6 +35,10 @@ def flag(name):
 def respond(**result):
     print(json.dumps({"ok": True, "result": result}))
 
+if subcmd == "terminal" and verb == "list":
+    respond(terminals=[], totalCount=0, truncated=False)
+    sys.exit(0)
+
 if subcmd == "worktree" and verb == "rm":
     record_call(args)
     respond(removed=flag("--worktree"))
@@ -63,6 +67,7 @@ if verb == "worker-start":
     extra = {}
     if job in wt_map:
         extra["worktreePath"] = wt_map[job]["path"]
+        extra["worktreeId"] = "repo::" + wt_map[job]["path"]
         extra["branch"] = wt_map[job]["branch"]
     respond(
         state="ready",
@@ -105,6 +110,14 @@ elif verb == "worker-list":
     rows = [dict(dispatchId=row["dispatch_id"], taskId=row["id"], runId=run_id)
             for row in tasks.values() if row["run_id"] == run_id]
     respond(scope={"run": run_id}, workers=rows, page={})
+elif verb == "inbox":
+    review = tasks["task_review-1"]
+    report = next(line for line in review["spec"].splitlines() if "Write only " in line)
+    report = report.split("Write only ", 1)[1].split(" and include", 1)[0]
+    respond(messages=[dict(id="msg-review", type="worker_done", run_id=review["run_id"],
+                           from_handle="reviewer", payload=json.dumps(dict(
+                               dispatchId=review["dispatch_id"], taskId=review["id"], outcome="succeeded",
+                               reportPath=os.environ.get("FAKE_REPORT_PATH", report))))])
 elif verb == "worker-show":
     disp = flag("--dispatch")
     row = next((r for r in tasks.values() if r["dispatch_id"] == disp), None)
@@ -116,9 +129,13 @@ elif verb == "worker-show":
     default_live = "live" if state == "dispatched" else "exited"
     live = liveness_map.get(job_key, default_live)
     outcome = {"completed": "succeeded", "failed": "failed"}.get(state, "in_progress")
+    wt_map = json.loads(os.environ.get("FAKE_WORKTREES", "{}"))
+    extra = {"worktreeId": "repo::" + wt_map[job_key]["path"]} if job_key in wt_map else {}
     respond(
-        dispatch={"id": row["dispatch_id"], "taskId": row["id"], "runId": row["run_id"], "status": state},
-        projection={"outcome": outcome, "liveness": {"verdict": live}},
+        **extra,
+        dispatch={"id": row["dispatch_id"], "taskId": row["id"], "runId": row["run_id"], "status": state, "assigneeHandle": "reviewer"},
+        projection={"outcome": outcome, "liveness": {"verdict": live},
+                    "provider": {"model": os.environ.get("FAKE_REVIEW_MODEL")} if job_key.startswith("REVIEW-") else {}},
     )
 else:
     sys.exit(f"Unexpected Orca command {args}")
@@ -149,7 +166,9 @@ def _write_job_artifacts(project: Path, job: str, outputs: list) -> None:
     (project / "handoffs" / f"HANDOFF-{job}.md").write_text(_fill_handoff(job, outputs), encoding="utf-8")
     ev = project / "verification" / "evidence" / f"{job}.md"
     ev.parent.mkdir(parents=True, exist_ok=True)
-    ev.write_text("Check: pytest -q\nObserved: 1 passed\nResult: PASS\n", encoding="utf-8")
+    jobs = json.loads((project / "FISHBONE.json").read_text())["jobs"]
+    check = next(row["check"] for row in jobs if row["id"] == job)
+    ev.write_text(f"Check: {check}\nObserved: 1 passed\nResult: PASS\n", encoding="utf-8")
 
 
 class TestV6Remediation(unittest.TestCase):
@@ -226,6 +245,25 @@ class TestV6Remediation(unittest.TestCase):
         self.assertEqual(doc_drift.returncode, 1)
         self.assertIn("PARITY: DRIFT", doc_drift.stdout)
 
+    def test_preview_and_authorization(self):
+        jobs = [
+            {"id": "FB-01", "title": "Local", "owner": "Forge", "needs": {}, "ac": ["AC-01"],
+             "outputs": ["artifacts/local.md"], "check": "pytest -q"},
+            {"id": "FB-02", "title": "Release", "owner": "Forge", "needs": {}, "ac": ["AC-01"],
+             "outputs": ["artifacts/release.md"], "check": "pytest -q", "requires": ["owner_authorization"]},
+        ]
+        self._setup_board({"outcome": "Local", "outcome_check": "pytest -q", "jobs": jobs})
+        started = self.atlas("wave", str(self.project), "--json")
+        self.assertEqual([s["job"] for s in json.loads(started.stdout)["starts"]], ["FB-01"])
+        _write_job_artifacts(self.project, "FB-01", ["artifacts/local.md"])
+        self.env["FAKE_JOB_STATUS"] = json.dumps({"FB-01": "completed"})
+        ledger = self.project / ".atlas/wave.json"
+        before = ledger.read_bytes()
+        preview = self.atlas("resume", str(self.project), "--dry-run", "--json")
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertEqual(ledger.read_bytes(), before)
+        self.assertFalse((self.project / ".atlas-fishbone").exists())
+
     def test_rg2_crash_after_merge_before_receipt_save_replays_without_duplicate_merge(self):
         """RG-2: Crash after git merge but before receipts are saved -> integrate replays with 0 duplicate merges."""
         board = {
@@ -248,9 +286,17 @@ class TestV6Remediation(unittest.TestCase):
         _git(wt1, "commit", "-qm", "fb-01 work")
         worker_sha = _git(wt1, "rev-parse", "HEAD")
 
-        self.env["FAKE_WORKTREES"] = json.dumps({"FB-01": {"path": str(wt1), "branch": "fb-01"}})
+        self.env["FAKE_WORKTREES"] = json.dumps({"FB-01": {"path": str(wt1.resolve()), "branch": "fb-01"}})
         w = self.atlas("wave", str(self.project), "--json")
         self.assertEqual(w.returncode, 0, w.stdout + w.stderr)
+
+        self.env["FAKE_JOB_STATUS"] = json.dumps({"FB-01": "completed"})
+        before = _git(self.repo, "rev-parse", "HEAD")
+        index_before = _git(self.repo, "ls-files", "--stage")
+        rejected = self.atlas("integrate", str(self.project), "FB-01", "--ref", base_sha)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(_git(self.repo, "rev-parse", "HEAD"), before)
+        self.assertEqual(_git(self.repo, "ls-files", "--stage"), index_before)
 
         # Simulate crash: git merge already happened locally, but neither integration receipt nor Fishbone close was saved.
         _git(self.repo, "merge", "--no-ff", "--no-edit", worker_sha)
@@ -271,6 +317,11 @@ class TestV6Remediation(unittest.TestCase):
         self.assertIn("not exited", json.loads(cln_live.stdout)["blockers"][0][1])
 
         self.env["FAKE_JOB_LIVENESS"] = json.dumps({"FB-01": "exited"})
+        _git(wt1, "commit", "--allow-empty", "-qm", "different branch tip")
+        rejected = self.atlas("cleanup", str(self.project), "--json")
+        self.assertEqual(rejected.returncode, 1, rejected.stdout)
+        self.assertEqual(len(list(self.log.glob("*.json"))), 2)
+        _git(wt1, "reset", "--hard", worker_sha)
         cln_exit = self.atlas("cleanup", str(self.project), "--json")
         self.assertEqual(cln_exit.returncode, 0, cln_exit.stdout + cln_exit.stderr)
         self.assertEqual(len(json.loads(cln_exit.stdout)["removed"]), 1)
@@ -381,42 +432,66 @@ class TestV6Remediation(unittest.TestCase):
         self._setup_board(board)
         self.assertEqual(self.atlas("wave", str(self.project)).returncode, 0)
         _write_job_artifacts(self.project, "FB-01", ["artifacts/n.md"])
+        self.assertNotEqual(self.atlas("fishbone", "close", str(self.project), "FB-01").returncode, 0)
+        self.env["FAKE_JOB_STATUS"] = json.dumps({"FB-01": "completed"})
         self.assertEqual(self.atlas("fishbone", "close", str(self.project), "FB-01").returncode, 0)
 
-        # Mutate wave ledger dispatch to simulate a retry -> Fishbone receipt must become STALE.
-        ledger = self.project / ".atlas" / "wave.json"
-        data = json.loads(ledger.read_text(encoding="utf-8"))
+        ledger = self.project / ".atlas/wave.json"
+        closed_ledger = ledger.read_bytes()
+        data = json.loads(closed_ledger)
         data["FB-01"]["dispatch"] = "ctx_fb-01_retry"
         ledger.write_text(json.dumps(data), encoding="utf-8")
         shown = json.loads(self.atlas("fishbone", "show", str(self.project), "--json").stdout)
         self.assertEqual(shown["jobs"][0]["status"], "STALE")
+        ledger.write_bytes(closed_ledger)
 
-        # Candidate-bound ordinary approval
-        _git(self.repo, "add", "-A")
+        (self.project / "orders/REVIEW-1.md").write_text("Independent review of the note.")
+        self.assertNotEqual(self.atlas("review", str(self.project)).returncode, 0)
+        (self.project / "FINAL_DELIVERABLE").mkdir()
+        (self.project / "FINAL_DELIVERABLE/n.md").write_text("Delivered note")
+        (self.project / "verification/evidence/FISHBONE-OUTCOME.md").write_text(
+            "Check: pytest -q\nObserved: Tests passed\nResult: PASS\n")
+        _git(self.repo, "add", "projects/" + self.project.name + "/FINAL_DELIVERABLE",
+             "projects/" + self.project.name + "/verification",
+             "projects/" + self.project.name + "/artifacts",
+             "projects/" + self.project.name + "/handoffs",
+             "projects/" + self.project.name + "/orders")
         _git(self.repo, "commit", "-qm", "deliver")
         head = _git(self.repo, "rev-parse", "HEAD")
         qa = self.project / "qa"
-        qa.mkdir(exist_ok=True)
-        (qa / "REVIEW-round-1.md").write_text(
-            f"# QA Review\n- **Round:** `1 of 2`\n- **Candidate:** `{head}`\n- **Verdict:** `APPROVED`\n",
-            encoding="utf-8",
-        )
-        # Uncommitted qa/REVIEW-round-1.md matching HEAD -> APPROVED (exit 0)
+        qa.mkdir()
+        text = f"# QA Review\n- **Round:** `1 of 2`\n- **Candidate:** `{head}`\n- **Verdict:** `APPROVED`\n"
+        stray = qa / "REVIEW-round-1.md"
+        stray.write_text(text)
+        self.assertEqual(json.loads(self.atlas("approval", str(self.project), "--json").stdout)["code"], "NO_REVIEW")
+        stray.unlink()
+        finish = self.atlas("fishbone", "finish", str(self.project))
+        self.assertEqual(finish.returncode, 0, finish.stdout + finish.stderr)
+        for _ in range(2):
+            started = self.atlas("review", str(self.project))
+            self.assertEqual(started.returncode, 0, started.stdout + started.stderr)
+        self.assertEqual(len(list(self.log.glob("*.json"))), 2)
+        review = json.loads(ledger.read_text())["REVIEW-1"]
+        self.assertEqual(review["agent"], "codex")
+        report = self.project / review["report"]
+        report.parent.mkdir(parents=True)
+        report.write_text(text)
+        self.assertNotEqual(self.atlas("approval", str(self.project)).returncode, 0)
+        self.env["FAKE_JOB_STATUS"] = json.dumps({"FB-01": "completed", "REVIEW-1": "completed"})
+        self.env["FAKE_REVIEW_MODEL"] = "gemini-test"
+        self.assertNotEqual(self.atlas("approval", str(self.project)).returncode, 0)
+        del self.env["FAKE_REVIEW_MODEL"]
+        self.env["FAKE_REPORT_PATH"] = str(stray)
+        self.assertNotEqual(self.atlas("approval", str(self.project)).returncode, 0)
+        del self.env["FAKE_REPORT_PATH"]
         ok = self.atlas("approval", str(self.project), "--json")
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
-        self.assertEqual(json.loads(ok.stdout)["code"], "APPROVED")
-
-        # Editing a deliverable file makes worktree dirty -> DIRTY_WORKTREE
-        (self.repo / "app.py").write_text("print('edited')\n", encoding="utf-8")
-        dirty = self.atlas("approval", str(self.project), "--json")
-        self.assertEqual(dirty.returncode, 2)
-        self.assertEqual(json.loads(dirty.stdout)["code"], "DIRTY_WORKTREE")
-
-        # Committing the edit moves HEAD past approved Candidate -> STALE_APPROVAL
-        _git(self.repo, "add", "app.py")
-        _git(self.repo, "commit", "-qm", "post-review edit")
+        self.assertEqual(json.loads(ok.stdout)["dispatch"], "ctx_review-1")
+        report.write_text(text + "Changed after collection.\n")
+        self.assertNotEqual(self.atlas("approval", str(self.project)).returncode, 0)
+        self.assertNotEqual(self.atlas("review", str(self.project), "--round", "3").returncode, 0)
+        _git(self.repo, "commit", "--allow-empty", "-qm", "post-review edit")
         stale = self.atlas("approval", str(self.project), "--json")
-        self.assertEqual(stale.returncode, 2)
         self.assertEqual(json.loads(stale.stdout)["code"], "STALE_APPROVAL")
 
     def test_ci_rulesets_commit_statuses_and_auth_error_fail_closed(self):

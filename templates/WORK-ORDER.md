@@ -1,6 +1,6 @@
 # Work order <FB-ID> — <one-line outcome>
 
-Role: read `<kit_root>/bots/<role>.yaml` and follow its prompt.
+Role: read `<kit_root>/bots/<role>.json` and follow its prompt.
 Mode (Gauge only): plan | diagnose | review
 
 <!-- Atlas: Select the fewest skills the job needs. Use the role's skill list as
@@ -27,14 +27,14 @@ Before implementation, verify the listed skills and any additional skills requir
 ## Outputs
 - Project dir, relative to the repo root: `projects/<YYYY-MM-DD-slug>`. Write the handoff, evidence, and outputs there inside your own checkout.
 - Declared outputs (project-relative): `<artifacts/…>`
-- Code jobs: write `artifacts/<FB-ID>.md` with the files changed. If you are in your own worktree, commit everything, including the project files, on your branch. Atlas merges it.
+- Code jobs: write `artifacts/<FB-ID>.md` with the files changed. If you are in your own worktree, commit your declared outputs, handoff and evidence on your branch before reporting completion. Atlas merges that commit.
 
 ## Check
 `<one command or one observable step, < 2 min>`
 
 ## When done
 1. Write `projects/<slug>/handoffs/HANDOFF-<FB-ID>.md` from `<kit_root>/templates/HANDOFF.md`.
-2. Write `projects/<slug>/verification/evidence/<FB-ID>.md` with `Check:`, `Observed:`, and `Result: PASS` (or `FAIL`).
+2. Write `projects/<slug>/verification/evidence/<FB-ID>.md` with `Check:` copied verbatim from the Fishbone job, `Observed:`, and `Result: PASS` (or `FAIL`).
 3. Report with `worker_done`. If blocked on a decision, use `orca orchestration ask` instead of guessing.
 
 Do not push, open PRs, or start other workers.

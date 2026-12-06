@@ -25,7 +25,8 @@ import atlas_fishbone as fishbone
 import atlas_forge_merge as forge_merge
 import atlas_metrics as metrics
 import atlas_wave as wave
-from atlas_io import atomic_write_json, locked_update_json
+from atlas_io import atomic_write_json, atomic_write_text, file_lock, locked_update_json
+from uuid import uuid4
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -776,11 +777,21 @@ def cmd_fishbone(args) -> int:
     if "error" not in state:
         if args.fishbone_command == "close":
             try:
-                fishbone.record_verification(project_dir, args.job, verify_handoff_file)
+                row = next((job for job in state["jobs"] if job["id"] == args.job), None)
+                if row is None:
+                    raise ValueError(f"Unknown job: {args.job}")
+                if row.get("requires"):
+                    raise ValueError(f"{args.job}: unsupported authorization requirements in native close")
+                if row["owner"].strip().lower() == "atlas":
+                    fishbone.record_verification(project_dir, args.job, verify_handoff_file)
+                elif args.job in wave.read_ledger(project_dir / wave.LEDGER):
+                    wave.integrate_job(project_dir, args.job, resolve_orca_bin(), verify_handoff_file)
+                else:
+                    raise ValueError(f"{args.job}: no native worker attempt; use atlas wave and atlas resume")
                 state = fishbone_summary(project_dir)
                 if not any(job["id"] == args.job and job["status"] == "VERIFIED" for job in state.get("jobs", [])):
                     state["error"] = state.get("error", "Job evidence changed during verification")
-            except (OSError, ValueError) as error:
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 state["error"] = str(error)
         elif args.fishbone_command == "finish":
             try:
@@ -788,9 +799,11 @@ def cmd_fishbone(args) -> int:
                 if not manifest:
                     raise ValueError("Build FINAL_DELIVERABLE/ before recording the project outcome")
                 digest = compute_manifest_digest(manifest)
-                fishbone.finish(project_dir, state, digest)
-                state["outcome_receipt"] = fishbone.outcome_receipt(project_dir, state, digest)
-            except (OSError, ValueError) as error:
+                repo = fishbone.find_repo_root(project_dir)
+                candidate = review_candidate(project_dir) if repo else None
+                fishbone.finish(project_dir, state, digest, candidate)
+                state["outcome_receipt"] = fishbone.outcome_receipt(project_dir, state, digest, candidate)
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 state["error"] = str(error)
         elif args.fishbone_command == "ready":
             job = next((job for job in state["jobs"] if job["id"] == args.job), None)
@@ -1152,77 +1165,149 @@ def verify_approval(
     return (0 if output["valid"] else 2), output
 
 
-def verify_candidate_approval(project_dir: Path) -> Tuple[int, dict]:
-    """Ordinary (non-R-11) approval bound to exact HEAD commit and clean worktree (§5)."""
-    qa_dir = project_dir / "qa"
-    if not qa_dir.is_dir():
-        return 2, {"valid": False, "code": "NO_REVIEW", "message": "No qa/ directory found."}
-    reports = []
-    for p in qa_dir.glob("REVIEW-round-*.md"):
-        parsed = parse_review_report(p)
-        if parsed["round"] >= 0:
-            reports.append(parsed)
-    if not reports:
-        return 2, {"valid": False, "code": "NO_REVIEW", "message": "No qa/REVIEW-round-N.md found."}
-    latest = max(reports, key=lambda r: r["round"])
-    if latest["verdict"] != "APPROVED":
-        return 2, {
-            "valid": False,
-            "code": "NOT_APPROVED",
-            "round": latest["round"],
-            "verdict": latest["verdict"],
-            "review": latest["path"],
-            "message": f"Latest review round {latest['round']} verdict is {latest['verdict']}, not APPROVED.",
-        }
-    cand = latest.get("candidate_commit")
-    if not cand:
-        return 2, {
-            "valid": False,
-            "code": "MISSING_CANDIDATE",
-            "round": latest["round"],
-            "review": latest["path"],
-            "message": f"{latest['name']} must record `- **Candidate:** <40-hex commit>`.",
-        }
-    repo = wave.repo_root(project_dir)
-    head = wave.git(repo, "rev-parse", "HEAD")
-    if cand != head:
-        return 2, {
-            "valid": False,
-            "code": "STALE_APPROVAL",
-            "round": latest["round"],
-            "approved_candidate": cand,
-            "current_head": head,
-            "review": latest["path"],
-            "message": f"Approved candidate {cand[:12]} does not match current HEAD {head[:12]}.",
-        }
+def review_candidate(project):
+    repo = wave.repo_root(project)
+    prefix = project.relative_to(repo)
+    excludes = [f":(exclude){(prefix / name).as_posix()}" for name in (".atlas", ".atlas-fishbone")]
+    excludes.append(":(exclude).atlas")
+    # Ignore only attempt reports, while leaving any tracked changes visible.
+    dirty = wave.git(repo, "status", "--porcelain", "--untracked-files=no", "--", ".", *excludes)
+    untracked = wave.git(repo, "ls-files", "--others", "--exclude-standard", "--", ".", *excludes,
+                         f":(exclude){(prefix / 'qa' / 'attempts').as_posix()}")
+    if dirty or untracked:
+        raise ValueError("Commit the candidate, deliverables and outcome evidence before finishing or reviewing")
+    return wave.git(repo, "rev-parse", "HEAD")
+
+
+def review_outcome(project, state, candidate):
+    manifest = collect_digests(["FINAL_DELIVERABLE"], project)
+    if not manifest:
+        raise ValueError("Build FINAL_DELIVERABLE/ before review")
+    return fishbone.outcome_receipt(project, state, compute_manifest_digest(manifest), candidate)
+
+
+def review_authors(state, entries):
+    profiles = bots.load_all_bots(KIT_ROOT, include_optional=True)
+    authors = set()
+    for job in state["jobs"]:
+        role = job["owner"].strip().lower()
+        if role == "gauge":
+            continue
+        attempt = entries.get(job["id"]) or {}
+        authors.add(wave.model_vendor(attempt.get("agent") or job.get("agent") or profiles[role]["agent"],
+                                      attempt.get("model")))
+    return authors
+
+
+def cmd_review(args):
+    project = Path(args.project_dir).resolve()
+    orca = resolve_orca_bin()
+    key = f"REVIEW-{args.round}"
+
+    def plan(entries):
+        state = fishbone.inspect(project)
+        authors = review_authors(state, entries)
+        gauge = bots.load_all_bots(KIT_ROOT)["gauge"]
+        agent, model = wave._select_reviewer(gauge, bots.load_models(KIT_ROOT), authors)
+        if not agent:
+            raise ValueError(f"No independent reviewer for {', '.join(sorted(authors))}")
+        if args.preflight:
+            return agent, model
+        candidate = review_candidate(project)
+        outcome = review_outcome(project, state, candidate)
+        if key in entries:
+            bound = entries[key]
+            if (bound["candidate"], bound["outcome_receipt"]) != (candidate, outcome):
+                raise ValueError(f"{key} is already bound to another candidate or outcome")
+            observed = wave.recover_dispatch(orca, project, key, bound)
+            return [], [(key, f"{observed['dispatch']} {observed['dispatch_status']}; use atlas approval")]
+        previous = entries.get("REVIEW-1") or {}
+        if args.round == 2 and (previous.get("verdict") != "CHANGES_REQUIRED" or previous["candidate"] == candidate):
+            raise ValueError("Round 2 requires recorded changes requested in round 1 and a revised candidate")
+        order = (project / "orders" / f"{key}.md").read_text(encoding="utf-8")
+        attempt_dir = f"qa/attempts/{uuid4().hex}"
+        report = f"{attempt_dir}/REVIEW-round-{args.round}.md"
+        spec = f".atlas/{key}.md"
+        compiled = (f"Final review, round {args.round} of 2. Review local commit {candidate} in place. "
+                    f"Use the recorded outcome evidence. Write only {project / report} and include "
+                    f"Candidate and Verdict fields. Include this absolute report path as reportPath in worker_done. "
+                    f"The path in this dispatch overrides other report paths.\n\n{order}")
+        atomic_write_text(project / spec, compiled)
+        return [{
+            "job": key, "role": "gauge", "agent": agent, "model": model,
+            "worktree": ["--worktree", f"path:{wave.repo_root(project)}"],
+            "review_binding": {
+                "candidate": candidate, "outcome_receipt": outcome, "round": args.round, "report": report,
+                "spec_path": spec, "spec_digest": hashlib.sha256(compiled.strip().encode("utf-8")).hexdigest(),
+            },
+        }], []
+
     try:
-        proj_rel = project_dir.resolve().relative_to(repo.resolve()).as_posix()
-    except ValueError:
-        proj_rel = None
-    excludes = [":(exclude).atlas"]
-    if proj_rel:
-        excludes.extend([
-            f":(exclude){proj_rel}/.atlas",
-            f":(exclude){proj_rel}/.atlas-fishbone",
-            f":(exclude){proj_rel}/qa",
-        ])
-    dirty = wave.git(repo, "status", "--porcelain", "--", ".", *excludes)
-    if dirty:
-        return 2, {
-            "valid": False,
-            "code": "DIRTY_WORKTREE",
-            "round": latest["round"],
-            "candidate": head,
-            "review": latest["path"],
-            "message": "Worktree has uncommitted edits outside .atlas/; re-review after committing.",
-        }
-    return 0, {
-        "valid": True,
-        "code": "APPROVED",
-        "round": latest["round"],
-        "candidate": head,
-        "review": latest["path"],
-    }
+        if args.preflight:
+            agent, model = plan(wave.read_ledger(project / wave.LEDGER))
+            print(f"Independent reviewer available: {agent}{' / ' + model if model else ''}")
+            return 0
+        result = wave.run_wave(project, KIT_ROOT, orca, review=plan)
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"REVIEW BLOCKED: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2))
+    return 1 if result["blockers"] else 0
+
+
+def verify_candidate_approval(project_dir: Path) -> Tuple[int, dict]:
+    path = project_dir / wave.LEDGER
+    if not path.exists():
+        return 2, {"valid": False, "code": "NO_REVIEW", "message": "Start a final review with atlas review."}
+    with file_lock(path):
+        entries = wave.read_ledger(path)
+        key = next((key for key in ("REVIEW-2", "REVIEW-1") if key in entries), None)
+        if key is None:
+            return 2, {"valid": False, "code": "NO_REVIEW", "message": "Start a final review with atlas review."}
+        entry = entries[key]
+        candidate = review_candidate(project_dir)
+        if entry["candidate"] != candidate:
+            return 2, {"valid": False, "code": "STALE_APPROVAL", "message": "Review candidate differs from HEAD."}
+        state = fishbone.inspect(project_dir)
+        if entry["outcome_receipt"] != review_outcome(project_dir, state, candidate):
+            raise ValueError("Outcome receipt changed after review was requested")
+        native = wave.recover_dispatch(resolve_orca_bin(), project_dir, key, entry)
+        if native["dispatch_status"] != "completed" or native["outcome"] != "succeeded":
+            raise ValueError("The bound reviewer has not completed successfully")
+        vendor = wave.model_vendor(entry["agent"], native.get("model") or entry.get("model"))
+        if vendor in review_authors(state, entries) or vendor == "unknown":
+            raise ValueError("Reviewer is not independent of the recorded authors")
+        report = fishbone.local_path(project_dir, entry["report"])
+        completion_message = entry.get("completion_message")
+        if not completion_message:
+            inbox = wave.read_orca(resolve_orca_bin(), "inbox", "--run", native["run_id"], "--limit", "100")
+            for message in inbox.get("messages", []):
+                if (message.get("type") != "worker_done" or message.get("run_id") != native["run_id"]
+                        or not native.get("assignee") or message.get("from_handle") != native["assignee"]):
+                    continue
+                payload = wave.decode_receipt(message.get("payload") or "{}")
+                if (payload.get("dispatchId"), payload.get("taskId"), payload.get("outcome"),
+                    payload.get("reportPath")) == (native["dispatch"], native["task_id"], "succeeded", str(report)):
+                    completion_message = message.get("id")
+                    break
+            if not completion_message:
+                raise ValueError("The bound reviewer completion receipt must identify its report path")
+        digest = fishbone.read_digest(report)
+        if entry.get("report_digest") and (entry["report_digest"] != digest or entry["dispatch"] != native["dispatch"]):
+            raise ValueError("The collected review report or dispatch changed")
+        parsed = parse_review_report(report)
+        if parsed["candidate_commit"] != candidate or parsed["round"] != entry["round"]:
+            raise ValueError("The review report names a different candidate or round")
+        if fishbone.read_digest(report) != digest:
+            raise ValueError("The review report changed during collection")
+        verdict = parsed["verdict"]
+        if verdict in VALID_VERDICTS and not entry.get("completion_message"):
+            entry.update(native, completion_message=completion_message, report_digest=digest, verdict=verdict)
+            atomic_write_text(path, json.dumps(entries, indent=2) + "\n")
+        result = {"valid": verdict == "APPROVED", "code": verdict, "round": entry["round"],
+                  "candidate": candidate, "review": str(report), "dispatch": native["dispatch"],
+                  "message": f"{verdict} from {native['dispatch']} in round {entry['round']}. See {report}."}
+        return (0 if result["valid"] else 2), result
 
 
 def cmd_approval(args) -> int:
@@ -1582,6 +1667,9 @@ def cmd_dispatch(args) -> int:
     receipt_dir = workspace / ".atlas" / "receipts"
 
     if args.release_terminal:
+        if args.dry_run:
+            print(f"Would release terminal {args.release_terminal}")
+            return 0
         orca = resolve_orca_bin()
         res = run_cmd([orca, "terminal", "close", "--terminal", args.release_terminal, "--json"])
         if res.returncode == 0:
@@ -1613,6 +1701,7 @@ def cmd_dispatch(args) -> int:
             run_id=args.run_id or "",
             task_id=args.task_id or "",
             worktree=args.worktree or "",
+            dry_run=args.dry_run,
         )
     except ValueError as err:
         print(f"ERROR: {err}", file=sys.stderr)
@@ -1627,9 +1716,7 @@ def cmd_dispatch(args) -> int:
     route = args.route or "Focused"
     files_created = int(args.files_created or 0)
     budget_warning = None
-    if route == "Small" and files_created > int(budgets.get("small_max_files", 0)):
-        budget_warning = f"Budget exceeded for Small route: {files_created} > {budgets.get('small_max_files', 0)} files"
-    elif route == "Focused" and files_created > int(budgets.get("focused_max_files", 3)):
+    if route == "Focused" and files_created > int(budgets.get("focused_max_files", 3)):
         budget_warning = f"Budget exceeded for Focused route: {files_created} > {budgets.get('focused_max_files', 3)} files"
     elif route == "Big" and files_created > int(budgets.get("big_max_files_per_job", 4)):
         budget_warning = f"Budget exceeded for Big job: {files_created} > {budgets.get('big_max_files_per_job', 4)} files"
@@ -1663,6 +1750,7 @@ def cmd_dispatch(args) -> int:
     cb = plan["context_budget"]
     if args.dry_run:
         if args.json:
+            receipt["preview_prompt"] = plan["preview_prompt"]
             print(json.dumps(receipt, indent=2))
         else:
             print(
@@ -1912,11 +2000,15 @@ def cmd_resume(args) -> int:
         print(json.dumps(res, indent=2))
     else:
         for item in res["integrated"]:
-            print(f"integrated  {item['job']} merged={item['merged']} closed={item['closed']}")
+            if item.get("planned"):
+                print(f"would integrate  {item['job']}")
+            else:
+                print(f"integrated  {item['job']} merged={item['merged']} closed={item['closed']}")
         for r in res["wave"].get("results") or []:
             print(f"{r['state']}  {r['job']} ({r['role']}/{r['agent']}) dispatch={r['dispatch']}")
         for job, reason in res["blockers"]:
             print(f"blocked  {job}: {reason}")
+        print(res["next"])
     return 1 if res["blockers"] else 0
 
 
@@ -1972,8 +2064,6 @@ def build_atlas_prompt(request: str, workspace: Path, project_id: str, workflow:
     atlas_contract = str(atlas_prof.get("prompt") or "").strip()
 
     index_file = KIT_ROOT / "bots" / "INDEX.md"
-    if not index_file.is_file():
-        bots.generate_index(KIT_ROOT)
     bot_index = index_file.read_text(encoding="utf-8") if index_file.is_file() else ""
 
     ctx_lines = [
@@ -2037,7 +2127,8 @@ def cmd_invoke(args) -> int:
     t0 = time.monotonic()
     workspace = Path(args.workspace).resolve()
     route = _infer_route(args)
-    prompt = build_atlas_prompt(args.request, workspace, args.project or "", route.lower())
+    route_hint = "apply R-01 in the current session" if args.workflow == "auto" and route == "Small" else route.lower()
+    prompt = build_atlas_prompt(args.request, workspace, args.project or "", route_hint)
 
     if args.dry_run:
         print(prompt)
@@ -2190,7 +2281,7 @@ def cmd_coordinate(args) -> int:
 def main() -> int:
     known_subcommands = {
         "doctor", "init", "projects", "status",
-        "approval", "verify-approval", "verify-handoff", "reconcile", "check-ci",
+        "review", "approval", "verify-approval", "verify-handoff", "reconcile", "check-ci",
         "fishbone", "bots", "dispatch", "wave", "integrate", "resume", "cleanup",
         "forge-merge", "metrics", "bench", "intake", "run", "coordinate",
     }
@@ -2363,6 +2454,12 @@ def main() -> int:
     p_vh.add_argument("--expect-output", action="append", help="Additional expected output path relative to project_dir")
     p_vh.add_argument("--json", action="store_true")
     p_vh.set_defaults(func=cmd_verify_handoff)
+
+    p_review = sub.add_parser("review", help="Start or recover the final Gauge review")
+    p_review.add_argument("project_dir")
+    p_review.add_argument("--round", type=int, choices=(1, 2), default=1)
+    p_review.add_argument("--preflight", action="store_true", help="Check reviewer availability before starting jobs")
+    p_review.set_defaults(func=cmd_review)
 
     p_app = sub.add_parser("approval", help="Verify ordinary candidate-bound Gauge approval against current HEAD")
     p_app.add_argument("project_dir", help="Path to project folder")

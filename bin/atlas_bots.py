@@ -419,6 +419,7 @@ def build_scoped_launch(
     run_id: str = "",
     task_id: str = "",
     worktree: str = "",
+    dry_run: bool = False,
 ) -> Dict[str, Any]:
     """Generate collision-free scoped CLI artifacts, compute context budget, and return Orca launch commands."""
     profiles = load_all_bots(kit_root, include_optional=True)
@@ -443,12 +444,14 @@ def build_scoped_launch(
     launch_key = f"{_sanitize_key(bot_name)}-{launch_suffix}"
 
     gen_dir = workspace / ".atlas" / "gen"
-    gen_dir.mkdir(parents=True, exist_ok=True)
+    if not dry_run:
+        gen_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. MCP config (strict empty by default)
     mcp_payload = {"mcpServers": {m: mcp_cfg_map[m] for m in mcp_list if m in mcp_cfg_map}}
     mcp_file = gen_dir / f"{launch_key}.mcp.json"
-    atomic_write_text(mcp_file, json.dumps(mcp_payload, indent=2) + "\n")
+    if not dry_run:
+        atomic_write_text(mcp_file, json.dumps(mcp_payload, indent=2) + "\n")
 
     # 2. Settings (permissions allow/deny)
     settings_payload = {
@@ -458,7 +461,8 @@ def build_scoped_launch(
         }
     }
     settings_file = gen_dir / f"{launch_key}.settings.json"
-    atomic_write_text(settings_file, json.dumps(settings_payload, indent=2) + "\n")
+    if not dry_run:
+        atomic_write_text(settings_file, json.dumps(settings_payload, indent=2) + "\n")
 
     # 3. Prompt file (contract + optional curated shared brief + injected file headers)
     prompt_parts = [str(prof.get("prompt") or "").strip()]
@@ -487,7 +491,8 @@ def build_scoped_launch(
             prompt_parts.append(f"\n--- INPUT: {candidate.name} ---\n{data.decode('utf-8', errors='replace')}")
     prompt_text = "\n\n".join(p for p in prompt_parts if p) + "\n"
     prompt_file = gen_dir / f"{launch_key}.prompt.md"
-    atomic_write_text(prompt_file, prompt_text)
+    if not dry_run:
+        atomic_write_text(prompt_file, prompt_text)
 
     # 4. Context budget
     prompt_bytes = len(prompt_text.encode("utf-8"))
@@ -602,6 +607,7 @@ def build_scoped_launch(
             "settings": str(settings_file),
             "prompt": str(prompt_file),
         },
+        **({"preview_prompt": prompt_text} if dry_run else {}),
         "context_budget": context_budget,
         "orca_commands": orca_commands,
     }

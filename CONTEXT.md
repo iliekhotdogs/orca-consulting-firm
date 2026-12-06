@@ -61,9 +61,9 @@ Note: on native Antigravity, tool/MCP scope in the profiles is guidance, not enf
 
 | Route | When | What happens |
 | --- | --- | --- |
-| **Small** | ≤ 3 files, no open decision, one check | Atlas does it in its own session. No project files, no workers. |
-| **Focused** | One deliverable, ≤ 1 decision | 1–3 Fishbone jobs. No plan check. One Gauge review only if user-facing or risky. |
-| **Big** | Dependent jobs, open decisions, or high stakes | Full loop below. |
+| **Small** | Bounded, reversible, no open decision, one meaningful check | Atlas handles it in-session with zero workers and project files. |
+| **Focused** | One consequential deliverable, one needing independent judgment, or one otherwise unsuitable for Small | Typically one implementer. Final review when consequential, user-facing, or judgment-dependent. |
+| **Big** | Dependent deliverables need coordination or an open decision changes what other workers can build | Full loop below. |
 
 Escalating a route keeps all finished work.
 
@@ -79,11 +79,12 @@ flowchart TD
     P -->|Focused| W
     PC --> W[atlas wave: up to 4 fresh workers]
     W --> E[Atlas ends turn; Orca wakes it on worker_done]
-    E --> C{atlas resume / fishbone close}
+    E --> C{atlas resume}
     C -->|pass| W
     C -->|failed twice| DG[Fresh Gauge: diagnose] --> P
     C -->|all closed| I[Integrate + outcome check]
-    I --> RV[Fresh Gauge: review, max 2 rounds]
+    I -->|Review required| RV[atlas review, max 2 rounds]
+    I -->|Review optional| D
     RV -->|CHANGES_REQUIRED| W
     RV -->|APPROVED| D
     RV -->|ESCALATE| O[Owner decides]
@@ -97,7 +98,7 @@ Step by step (from `skills/atlas/SKILL.md`):
 4. **Wave:** write `orders/<FB-ID>.md` for each READY job from `templates/WORK-ORDER.md`, commit the project folder (so worker worktrees see it), run `atlas wave <project>`. **End the turn.** Never poll, sleep, or watch.
 5. **On every wake or restart:** check `.atlas/forge-merge/` for saved reconciliation state, then `atlas resume <project>`. It integrates completed jobs and starts newly READY ones (cap 4 active total). Close gap → send once via `orca orchestration send --to dispatch:<id>`. Failed twice → Gauge `diagnose`, re-cut the job. Never a third blind retry.
 6. **Integrate:** `atlas integrate` pins worker SHAs, merges locally, closes jobs. Run the outcome check once.
-7. **Review:** `orders/REVIEW-1.md` (mode `review`), one Gauge worker, verify with `atlas approval <project>`. Max 2 rounds, then `ESCALATE_CIRCUIT_BREAKER`.
+7. **Review when required:** Before building, check reviewer availability with `atlas review <project> --preflight`. Commit the review order, candidate and outcome evidence, then run `atlas fishbone finish <project>` and `atlas review <project>`. Collect with `atlas approval <project>`. Max 2 rounds.
 8. **Deliver:** `atlas cleanup <project>` removes merged worktrees once exit is positively verified. Report per job: outcome, evidence path, risks. Stop.
 
 ## 6. Key artifacts
@@ -112,7 +113,7 @@ Step by step (from `skills/atlas/SKILL.md`):
 | `artifacts/` | Workers | Job outputs. Code jobs write `artifacts/<FB-ID>.md` listing changed files; code lives in the repo. |
 | `handoffs/HANDOFF-<FB-ID>.md` | Workers | ≤ 40 lines: outputs, result, check, risks. Parsed by `fishbone close`. |
 | `verification/evidence/<FB-ID>.md` | Workers | `Check:`, `Observed:`, `Result: PASS`/`FAIL`. |
-| `qa/REVIEW-round-N.md` | Gauge | `Candidate:` 40-hex SHA + one verdict token. |
+| `qa/attempts/<attempt>/REVIEW-round-N.md` | Gauge | `Candidate:` 40-hex SHA + one verdict token. |
 | `FINAL_DELIVERABLE/` | Atlas | Assembled result. |
 | `.atlas-fishbone/` | CLI | Atomic close receipts and outcome receipt. |
 | `.atlas/` | CLI | `wave.json` launch intents + dispatch IDs, integration ledger, `forge-merge/` state, metrics. |
@@ -143,7 +144,8 @@ Step by step (from `skills/atlas/SKILL.md`):
 | `atlas wave <project> [--dry-run]` | Start READY jobs as fresh native workers (max 4 active); records intents so reruns never double-start. |
 | `atlas resume <project>` | Wake/restart sweep: `integrate` completed jobs, then `wave` new READY ones. Idempotent. |
 | `atlas integrate` | Pin worker SHA, merge locally (`--no-ff <sha>`), close the job. Idempotent. |
-| `atlas approval <project>` | Verify candidate-bound Gauge approval against current HEAD. |
+| `atlas review <project>` | Start or recover one independent Gauge review of the verified candidate. |
+| `atlas approval <project>` | Collect the verdict from the completed review attempt and validate it against HEAD. |
 | `atlas cleanup <project>` | Remove merged worker worktrees after verified exit. |
 | `atlas forge-merge plan\|regenerate\|bind\|gate\|decision\|verify` | Parallel Forge conflict reconciliation (see `templates/FORGE-MERGE.md`). |
 
@@ -157,7 +159,7 @@ Step by step (from `skills/atlas/SKILL.md`):
 | --- | --- |
 | `orca orchestration worker-start --spec-file <order>` | How every job starts (via `atlas wave`). Antigravity gets `--model <id>` from `models.yaml`. |
 | `worker_done` wake | Orca wakes Atlas when a worker finishes. Atlas never polls. |
-| Worktrees | Parallel Forge jobs get their own child worktree pinned to `base_sha`. Other roles use the repo checkout (not a sandbox). |
+| Worktrees | Parallel Forge waves isolate every writer in its own worktree. Other waves use the repo checkout. |
 | `orca orchestration send --to dispatch:<id>` | Send a close gap or review findings back to the owning worker. |
 | `orca orchestration ask` | A worker blocked on a decision asks instead of guessing. |
 | `orca orchestration gate-create` | Owner decision gates on specific jobs. |

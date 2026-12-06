@@ -107,7 +107,7 @@ class TestFishbone(unittest.TestCase):
         self.assertEqual(self.states(), {"FB-01": "STALE", "FB-02": "VERIFIED", "FB-03": "BLOCKED"})
         self.assertIn("refresh", self.fishbone("close", "FB-01", code=2)["error"])
         self.write("verification/evidence/FB-01.md", (
-            "Check: Read the result again\nObserved: The revised rules matched the fixture\nResult: PASS\n"
+            "Check: Read the result\nObserved: The revised rules matched the fixture\nResult: PASS\n"
         ))
         self.fishbone("close", "FB-01")
         self.assertEqual(self.states()["FB-03"], "STALE")
@@ -166,7 +166,7 @@ class TestFishbone(unittest.TestCase):
         self.plan["outcome_check"] = "Review the fresh output against the reference fixture"
         self.save_plan()
         self.assertEqual(approval(), "FISHBONE_OUTCOME_UNVERIFIED")
-        self.assertIn("refresh", self.fishbone("finish", code=2)["error"])
+        self.assertIn("planned check", self.fishbone("finish", code=2)["error"])
         (self.project / "artifacts" / "rules.md").unlink()
         self.assertEqual(approval(), "FISHBONE_INCOMPLETE")
 

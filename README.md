@@ -33,7 +33,11 @@ atlas init my-feature --goal "Build feature X" --route Big --ac "Users see X" --
 atlas fishbone lint /path/to/repo/projects/<id>
 atlas wave /path/to/repo/projects/<id> --dry-run     # see what would start
 atlas wave /path/to/repo/projects/<id>               # start READY jobs in parallel; Orca wakes Atlas on worker_done
-atlas fishbone close /path/to/repo/projects/<id> FB-01
+atlas resume /path/to/repo/projects/<id>
+# Commit the verified candidate, outcome evidence and review order, then:
+atlas fishbone finish /path/to/repo/projects/<id>
+atlas review /path/to/repo/projects/<id>             # when the route requires review
+atlas approval /path/to/repo/projects/<id>           # after Gauge completes
 ```
 
 ## Workflow
@@ -48,11 +52,12 @@ flowchart TD
     P -->|Focused| W
     PC --> W[atlas wave: up to 4 fresh workers in parallel R-05..07]
     W --> E[Atlas ends turn; Orca wakes it on worker_done]
-    E --> C{atlas fishbone close R-08}
+    E --> C{atlas resume R-08}
     C -->|pass| W
     C -->|failed twice| DG[Fresh Gauge: diagnose R-09] --> P
     C -->|all closed| I[Integrate + outcome check]
-    I --> RV[Fresh Gauge: delta review R-10, max 2 rounds]
+    I -->|Review required| RV[atlas review R-10, max 2 rounds]
+    I -->|Review optional| D
     RV -->|CHANGES_REQUIRED| W
     RV -->|APPROVED| D
     RV -->|ESCALATE| O[Owner decides]

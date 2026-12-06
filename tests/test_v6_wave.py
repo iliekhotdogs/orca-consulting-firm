@@ -69,7 +69,9 @@ if verb == "worker-start":
     time.sleep(float(os.environ.get("FAKE_DELAY", "0")))
     if os.environ.get("FAKE_LOST") == job:
         sys.exit(1)
-    respond(state="ready", dispatchId="ctx_" + job.lower() + ("_retry" if not title else ""),
+    paths = json.loads(os.environ.get("FAKE_WORKTREES", "{}"))
+    extra = dict(worktreePath=paths[job], branch=job.lower()) if job in paths else {}
+    respond(**extra, state="ready", dispatchId="ctx_" + job.lower() + ("_retry" if not title else ""),
             taskId="task_" + job.lower(), run={"id": flag("--run")})
     sys.exit()
 
@@ -134,6 +136,8 @@ class TestV6Wave(unittest.TestCase):
         root = Path(self.tmp.name)
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         self.repo = root.resolve()
+        subprocess.run(["git", "-C", str(root), "config", "user.name", "tester"], check=True)
+        subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
         self.project = root / "projects" / "2026-12-03-greet"
         (self.project / "orders").mkdir(parents=True)
         (self.project / "BRIEF.md").write_text("# Brief\n\n## 3. Definition of Done\n- [ ] `AC-01:` greet\n- [ ] `AC-02:` note\n", encoding="utf-8")
@@ -165,18 +169,31 @@ class TestV6Wave(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     def test_full_loop_parallel_then_dependent_wave(self):
+        self._parallel_loop(("FB-02", "FB-01"))
+
+    def test_full_loop_parallel_then_dependent_wave_other_order(self):
+        self._parallel_loop(("FB-01", "FB-02"))
+
+    def _parallel_loop(self, forge_order):
+        (self.repo / ".gitignore").write_text("orca.log/\n")
         self.assertEqual(self.atlas("fishbone", "lint", str(self.project)).returncode, 0)
         self.commit_plan()
+        worktrees = {}
+        for job in ("FB-01", "FB-02", "FB-03"):
+            wt = self.repo / ".git" / job
+            subprocess.run(["git", "-C", str(self.repo), "worktree", "add", "-qb", job.lower(), str(wt)], check=True)
+            worktrees[job] = str(wt)
+        self.env["FAKE_WORKTREES"] = json.dumps(worktrees)
 
         r = self.atlas("wave", str(self.project), "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         res = json.loads(r.stdout)
         started = {s["job"]: s for s in res["results"]}
         self.assertEqual(set(started), {"FB-01", "FB-02", "FB-03"})  # FB-04 waits on its needs
-        # Parallel Forge jobs use separate worktrees. Quill starts in the target repo.
+        # All writers in the parallel integration wave use separate worktrees.
         self.assertEqual(started["FB-01"]["worktree"][:4], ["--worktree", "new-top-level", "--repo", f"path:{self.repo}"])
         self.assertEqual(started["FB-01"]["agent"], "codex")
-        self.assertEqual(started["FB-03"]["worktree"], ["--worktree", f"path:{self.repo}"])
+        self.assertEqual(started["FB-03"]["worktree"][:4], ["--worktree", "new-top-level", "--repo", f"path:{self.repo}"])
         self.assertEqual(started["FB-03"]["agent"], "antigravity")
         self.assertEqual(started["FB-03"]["model"], "gemini-4-carbon-medium")
         self.assertEqual(started["FB-01"]["dispatch"], "ctx_fb-01")
@@ -196,15 +213,29 @@ class TestV6Wave(unittest.TestCase):
         self.assertEqual(settled.returncode, 0, settled.stdout + settled.stderr)
         self.assertEqual(json.loads(settled.stdout)["observed"][0]["outcome"], "succeeded")
         # Workers finish: handoff from the template + evidence, then mechanical close.
-        for job, outs in (("FB-01", ["artifacts/FB-01.md"]), ("FB-02", ["artifacts/FB-02.md"]), ("FB-03", ["artifacts/notes.md"])):
+        for job in ("FB-03", *forge_order):
+            outs = next(row["outputs"] for row in BOARD["jobs"] if row["id"] == job)
+            wt = Path(worktrees[job])
+            project = wt / self.project.resolve().relative_to(self.repo)
             for o in outs:
-                (self.project / o).parent.mkdir(parents=True, exist_ok=True)
-                (self.project / o).write_text("branch fb, commit abc", encoding="utf-8")
-            (self.project / "handoffs").mkdir(exist_ok=True)
-            (self.project / "handoffs" / f"HANDOFF-{job}.md").write_text(fill_handoff(job, outs), encoding="utf-8")
-            ev = self.project / "verification" / "evidence" / f"{job}.md"
+                (project / o).parent.mkdir(parents=True, exist_ok=True)
+                (project / o).write_text("branch fb, commit abc", encoding="utf-8")
+            (project / "handoffs").mkdir(exist_ok=True)
+            (project / "handoffs" / f"HANDOFF-{job}.md").write_text(fill_handoff(job, outs), encoding="utf-8")
+            ev = project / "verification" / "evidence" / f"{job}.md"
             ev.parent.mkdir(parents=True, exist_ok=True)
-            ev.write_text("Check: pytest -q\nObserved: 3 passed\nResult: PASS\n", encoding="utf-8")
+            check = next(row["check"] for row in BOARD["jobs"] if row["id"] == job)
+            ev.write_text(f"Check: {check}\nObserved: 3 passed\nResult: PASS\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(wt), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(wt), "-c", "user.name=t", "-c", "user.email=t@t",
+                            "commit", "-qm", job], check=True)
+            if job == "FB-03":
+                owner_file = self.repo / "owner-notes.txt"
+                owner_file.write_text("Uncommitted owner notes")
+                blocked = self.atlas("fishbone", "close", str(self.project), job)
+                self.assertIn("uncommitted", blocked.stdout)
+                self.assertEqual(owner_file.read_text(), "Uncommitted owner notes")
+                owner_file.rename(self.repo / ".git" / "preserved-owner-notes")
             c = self.atlas("fishbone", "close", str(self.project), job)
             self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
 
@@ -305,7 +336,7 @@ class TestV6Wave(unittest.TestCase):
         forge, _, quill = json.loads(result.stdout)["commands"]
         self.assertEqual(forge[forge.index("--repo") + 1], f"path:{self.repo}")
         self.assertEqual(forge[forge.index("--base-branch") + 1], "feature/live-base")
-        self.assertEqual(quill[quill.index("--worktree") + 1], f"path:{linked}")
+        self.assertEqual(quill[quill.index("--worktree") + 1], "new-top-level")
 
     def test_retry_requires_a_proven_failure_and_reuses_the_same_task(self):
         self.assertEqual(self.atlas("wave", str(self.project), "--job", "FB-03").returncode, 0)
@@ -382,6 +413,7 @@ class TestV6Wave(unittest.TestCase):
         evidence = self.project / "verification" / "evidence" / "FB-01.md"
         evidence.parent.mkdir(parents=True)
         evidence.write_text("Check: pytest -q\nObserved: 3 passed\nResult: PASS\n", encoding="utf-8")
+        self.env["FAKE_STATUS"] = "completed"
         closed = self.atlas("fishbone", "close", str(self.project), forge["id"])
         self.assertEqual(closed.returncode, 0, closed.stderr)
 
