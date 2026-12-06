@@ -152,6 +152,9 @@ if verb == "worker-show":
         fail("dispatch_not_found")
     respond(show(dispatch))
 if verb == "worker-stop":
+    run_json = Path(os.environ.get("FAKE_RUN_JSON", "/nonexistent"))
+    state.setdefault("stop_saw_cancel", []).append(
+        run_json.is_file() and "cancel" in json.loads(run_json.read_text()))
     d = state["dispatches"][flag("--dispatch")]
     d.update(status="stopped", live=False)
     save()
@@ -241,7 +244,8 @@ class Rig:
         self.env = {**os.environ, "ORCA_CLI_COMMAND": str(fake), "FAKE_STATE": str(self.state_path),
                     "FAKE_LOG": str(self.log), "HOME": str(self.home), "ATLAS_NO_WATCH": "1",
                     "ATLAS_SKILL_DIR": str(self.root / "no-skill"), "PYTHONDONTWRITEBYTECODE": "1",
-                    "PATH": f"{self.root / 'pathbin'}{os.pathsep}{os.environ['PATH']}"}
+                    "PATH": f"{self.root / 'pathbin'}{os.pathsep}{os.environ['PATH']}",
+                    "FAKE_RUN_JSON": str(self.project / ".atlas" / "run.json")}
 
     def close(self):
         self.tmp.cleanup()

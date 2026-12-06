@@ -1,5 +1,7 @@
 """PR 1b: attempt classes and capacity, cancel, retry budget, and cleanup that never blocks delivery."""
 
+import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -85,7 +87,12 @@ class LifecycleTests(unittest.TestCase):
         self.rig = Rig(board(forge("FB-01"), forge("FB-02"), forge("FB-03")))
         self.wave()
         self.rig.set_dispatch("ctx_2", "completed", live=False)
+        ledger = self.rig.ledger()
+        ledger["FB-09"] = dict(ledger["FB-01"], run_id="run_other")  # a foreign run's attempt
+        (self.rig.project / ".atlas" / "wave.json").write_text(json.dumps(ledger), encoding="utf-8")
         result, data = self.rig.json("cancel", self.rig.project, "--reason", "owner said stop", "--json")
+        self.assertIn(("FB-09", "foreign run or host"), [tuple(row) for row in data["skipped"]])
+        self.assertEqual(self.rig.state()["stop_saw_cancel"], [True, True])  # persisted before any stop
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.rig.run_state()["cancel"]["reason"], "owner said stop")
         self.assertEqual(sorted(r["dispatch"] for r in data["stopped"]), ["ctx_1", "ctx_3"])
@@ -118,6 +125,39 @@ class LifecycleTests(unittest.TestCase):
         result, data = self.rig.json("deliver", self.rig.project, "--no-review", "--json")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("FB-01", data["cleanup_deferred"])
+
+
+    def test_cleanup_conditions(self):
+        self.rig = rig = Rig(board(forge("FB-01"), forge("FB-02")))
+        self.wave()
+        rig.work("FB-01")
+        rig.work("FB-02", live=True)
+        rig.json("resume", rig.project, "--json")
+
+        def cleanup(job):
+            result = rig.atlas("cleanup", rig.project, "--job", job, "--json")
+            return json.loads(result.stdout)
+
+        # Live terminal: the worker has not exited.
+        self.assertTrue(cleanup("FB-02")["blockers"])
+        entry = rig.ledger()["FB-01"]
+        tree = Path(entry["worktree_path"])
+        # Dirty worktree.
+        (tree / "scratch.txt").write_text("x", encoding="utf-8")
+        self.assertIn("cleanliness", cleanup("FB-01")["blockers"][0][1])
+        (tree / "scratch.txt").unlink()
+        # Moved tip.
+        (tree / "later.txt").write_text("x", encoding="utf-8")
+        moved = rig.commit("later", tree)
+        self.assertTrue(cleanup("FB-01")["blockers"])
+        subprocess.run(["git", "-C", str(tree), "reset", "-q", "--hard", f"{moved}^"], check=True)
+        # A live terminal still attached to the worktree.
+        rig.update(lambda s: s.setdefault("terminals", {}).__setitem__(entry["worktree_id"], [{"id": "t1"}]))
+        self.assertIn("live terminals", cleanup("FB-01")["blockers"][0][1])
+        rig.update(lambda s: s["terminals"].pop(entry["worktree_id"]))
+        # Every condition holds: removed.
+        self.assertEqual([row["job"] for row in cleanup("FB-01")["removed"]], ["FB-01"])
+        self.assertFalse(tree.exists())
 
 
 if __name__ == "__main__":

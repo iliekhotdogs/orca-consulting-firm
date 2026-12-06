@@ -1107,12 +1107,18 @@ def cancel_run(project, orca, reason=None):
             write_run(project, run)
         entries = read_ledger(path)
         runs = {e.get("run_id") for e in entries.values() if e.get("run_id")}
+        try:
+            current = ((read_orca(orca, "run-current").get("run") or {}).get("id"))
+        except ValueError:
+            current = None
+        current = current or (next(iter(runs)) if len(runs) == 1 else None)
         for key, entry in entries.items():
             dispatch = entry.get("dispatch")
             if not dispatch:
                 skipped.append((key, "no dispatch identity"))
                 continue
-            if len(runs) != 1 or (entry.get("host") or {}).get("hostname") not in (None, socket.gethostname()):
+            if not current or entry.get("run_id") != current or (
+                    entry.get("host") or {}).get("hostname") not in (None, socket.gethostname()):
                 skipped.append((key, "foreign run or host"))
                 continue
             try:
