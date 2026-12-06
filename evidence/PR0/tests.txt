@@ -1,0 +1,8 @@
+test_brief_plan_review_override (tests.test_pr0_plan_review.PlanReviewTests.test_brief_plan_review_override) ... ok
+test_open_contracts_schema (tests.test_pr0_plan_review.PlanReviewTests.test_open_contracts_schema) ... ok
+test_plan_review_required_matrix (tests.test_pr0_plan_review.PlanReviewTests.test_plan_review_required_matrix) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.141s
+
+OK

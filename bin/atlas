@@ -771,6 +771,10 @@ def cmd_fishbone(args) -> int:
                     print(f"  - {err}")
             for warn in res.get("warnings") or []:
                 print(f"  WARNING: {warn}")
+            review = res.get("plan_review")
+            if review:
+                reasons = ", ".join(review["reasons"]) or "none"
+                print(f"PLAN REVIEW: {'required' if review['required'] else 'not required'} ({reasons})")
         return 0 if res["valid"] else 2
 
     state = fishbone_summary(project_dir)

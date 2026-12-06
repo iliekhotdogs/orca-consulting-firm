@@ -1,5 +1,6 @@
 {
   "outcome": "A reviewer can reproduce the pitch ranking from a sample input and read the result.",
+  "open_contracts": [],
   "outcome_check": "Run the final workflow with the sample input. Compare the ordered scores and review the exported table.",
   "jobs": [
     {

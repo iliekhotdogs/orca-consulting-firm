@@ -8,7 +8,7 @@ Single normative source. Short on purpose: keep invariants and checks, cut soft 
 
 ## Plan
 - **R-03 (Fishbone):** `FISHBONE.json` is the only plan. Each job has one outcome, one owner role, <= 3 outputs under the project dir, one check under 2 minutes, and <= 30 minutes of work. `atlas fishbone lint` enforces this. Shared interfaces and open decisions are the first jobs. Cut wide, not deep: independent bones run in parallel.
-- **R-04 (Plan check, Big only):** After the board lints, start one fresh Gauge worker in `plan` mode on `BRIEF.md` and `FISHBONE.json`. Apply its blocking findings, then build. No other pre-build review.
+- **R-04 (Plan check):** Big always, and Focused when `open_contracts` in `FISHBONE.json` is non-empty or `BRIEF.md` sets `- **Plan review:** required`. `atlas fishbone lint` reports the decision. Start one fresh Gauge worker in `plan` mode per board revision on `BRIEF.md` and `FISHBONE.json`. Apply its blocking findings, then build. No other pre-build review.
 
 ## Execute
 - **R-05 (Fresh workers):** Every job runs as a fresh native worker: `orca orchestration worker-start --environment local --agent <agent> --spec-file <work order> --worktree path:<repo>`. For Antigravity, append `--model <id>` using the role's tier in `models.yaml`. The ID includes the effort level. Persistent bot chats are for the owner. Write each `<project>/orders/<FB-ID>.md` from `templates/WORK-ORDER.md` with the role file and paths to curated inputs.

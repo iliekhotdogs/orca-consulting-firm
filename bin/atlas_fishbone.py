@@ -143,6 +143,19 @@ def load_plan(project):
         unknown = job["needs"].keys() - jobs.keys()
         if unknown:
             raise ValueError(f"{ident} references unknown jobs: {', '.join(sorted(unknown))}")
+    contracts = data.get("open_contracts", [])
+    if not isinstance(contracts, list):
+        raise ValueError("open_contracts must be a list")
+    for index, contract in enumerate(contracts):
+        if not isinstance(contract, dict):
+            raise ValueError(f"open_contracts[{index}] must be an object")
+        require_text(contract.get("contract"), f"open_contracts[{index}].contract")
+        refs = contract.get("jobs")
+        if not isinstance(refs, list) or not refs or any(not isinstance(ref, str) for ref in refs):
+            raise ValueError(f"open_contracts[{index}].jobs must list one or more job IDs")
+        unknown = set(refs) - jobs.keys()
+        if unknown:
+            raise ValueError(f"open_contracts[{index}].jobs references unknown jobs: {', '.join(sorted(unknown))}")
     try:
         order = tuple(TopologicalSorter({ident: job["needs"] for ident, job in jobs.items()}).static_order())
     except CycleError as error:
@@ -235,6 +248,31 @@ def inspect(project):
         "complete": all(row["status"] == "VERIFIED" for row in rows.values()),
         "dag": compute_dag_metrics(jobs, order),
     }
+
+
+ROUTE_LINE = re.compile(r"^- \*\*Active Route:\*\*\s*`?(\w+)`?", re.M)
+PLAN_REVIEW_LINE = re.compile(r"^- \*\*Plan review:\*\*\s*`?(\w+)`?", re.M | re.I)
+
+
+def brief_route(project):
+    """Return the route recorded by `atlas init`; a board without one is treated as Big."""
+    match = ROUTE_LINE.search((project / "BRIEF.md").read_text(encoding="utf-8"))
+    return match[1].capitalize() if match else "Big"
+
+
+def plan_review_required(project):
+    """R-04: Big always; Focused when open_contracts is non-empty or the brief requires it."""
+    data, _jobs, _criteria, _order = load_plan(project)
+    brief = (project / "BRIEF.md").read_text(encoding="utf-8")
+    reasons = []
+    if brief_route(project) == "Big":
+        reasons.append("route:Big")
+    if data.get("open_contracts"):
+        reasons.append(f"open_contracts:{len(data['open_contracts'])}")
+    override = PLAN_REVIEW_LINE.search(brief)
+    if override and override[1].lower() == "required":
+        reasons.append("brief:required")
+    return {"required": bool(reasons), "reasons": reasons}
 
 
 def compute_dag_metrics(jobs, order):
@@ -331,6 +369,7 @@ def lint_plan(project, kit_root=None):
         "errors": errors,
         "warnings": warnings,
         "dag": dag,
+        "plan_review": plan_review_required(project),
     }
 
 
