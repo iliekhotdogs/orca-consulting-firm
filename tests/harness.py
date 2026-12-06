@@ -5,7 +5,7 @@ file per call. `worker-start --worktree new-top-level` creates a real `git workt
 runs against real commits. Tests change worker lifecycle by editing the state through `Rig.update`.
 """
 
-import fcntl
+import inspect
 import json
 import os
 import shutil
@@ -18,11 +18,31 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fakebin import write_fake_script  # noqa: E402  (also sets ATLAS_NO_WATCH=1)
 
+def lock_exclusive(lock):
+    """Hold an exclusive lock on an open 'a+b' file until it is closed (POSIX flock / Windows msvcrt)."""
+    try:
+        import fcntl
+    except ImportError:
+        import msvcrt
+        if lock.seek(0, 2) == 0:
+            lock.write(b"\0")
+            lock.flush()
+        for _attempt in range(400):
+            try:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.05)
+        raise TimeoutError("fake state lock")
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+
+
 KIT_ROOT = Path(__file__).resolve().parent.parent
 ATLAS = [sys.executable, str(KIT_ROOT / "bin" / "atlas")]
 
 FAKE_ORCA = r'''
-import fcntl, json, os, subprocess, sys, time
+import json, os, subprocess, sys, time
 from pathlib import Path
 from uuid import uuid4
 
@@ -33,8 +53,8 @@ log_dir = Path(os.environ["FAKE_LOG"])
 log_dir.mkdir(parents=True, exist_ok=True)
 (log_dir / f"{time.time_ns()}-{uuid4().hex}.json").write_text(json.dumps(args), encoding="utf-8")
 state_path = Path(os.environ["FAKE_STATE"])
-lock = open(str(state_path) + ".lock", "a+")
-fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+lock = open(str(state_path) + ".lock", "a+b")
+lock_exclusive(lock)
 state = json.loads(state_path.read_text(encoding="utf-8"))
 
 def flag(name, default=None):
@@ -228,7 +248,8 @@ class Rig:
             "root": str(self.root), "repo": str(self.repo), "bound": None, "runs": [], "runtime": "rt_local",
             "tasks": {}, "dispatches": {}, "requests": {}, "installed": ["codex", "antigravity", "claude"],
         }), encoding="utf-8")
-        fake = write_fake_script(self.root / "fakebin", "orca", "#!" + sys.executable + "\n" + FAKE_ORCA)
+        fake = write_fake_script(self.root / "fakebin", "orca", "#!" + sys.executable + "\nimport time\n"
+                                 + inspect.getsource(lock_exclusive) + FAKE_ORCA)
         # Trace every git call; log remote subcommands and gh, and never let them run.
         self.git_trace = self.root / "git-trace.jsonl"
         self.remote_log = self.root / "remote.jsonl"
@@ -267,8 +288,8 @@ class Rig:
         return json.loads(self.state_path.read_text(encoding="utf-8"))
 
     def update(self, fn):
-        with open(str(self.state_path) + ".lock", "a+") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        with open(str(self.state_path) + ".lock", "a+b") as lock:
+            lock_exclusive(lock)
             state = self.state()
             fn(state)
             self.state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")

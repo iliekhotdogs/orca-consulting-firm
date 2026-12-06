@@ -268,12 +268,12 @@ class DriftTests(unittest.TestCase):
         install.install(copy_mode=True, skill_dest=skill, bin_dest=rig.root / "bin", skip_doctor=True)
         env = {"ATLAS_SKILL_DIR": str(skill)}
         self.assertIn("PARITY: OK", rig.atlas("doctor", env=env).stdout)
-        original = (skill / "SKILL.md").read_text()
-        (skill / "SKILL.md").write_text(original + "\nlocal edit\n")
+        original = (skill / "SKILL.md").read_text(encoding="utf-8")
+        (skill / "SKILL.md").write_text(original + "\nlocal edit\n", encoding="utf-8")
         self.assertIn("PARITY: DRIFT (SKILL.md (diverged))", rig.atlas("doctor", env=env).stdout)
-        (skill / "SKILL.md").write_text(original)
+        (skill / "SKILL.md").write_text(original, encoding="utf-8")
         template = skill / "templates" / "QA-REVIEW.md"
-        template.write_text(template.read_text() + "edit\n")
+        template.write_text(template.read_text(encoding="utf-8") + "edit\n", encoding="utf-8")
         out = rig.atlas("doctor", env=env).stdout
         self.assertIn("PARITY: DRIFT (templates/QA-REVIEW.md (diverged))", out)
         self.assertNotIn("SKILL.md (diverged)", out)

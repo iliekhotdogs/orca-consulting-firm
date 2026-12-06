@@ -465,7 +465,7 @@ class TestV6Remediation(unittest.TestCase):
         text = (f"# QA Review\n- **Round:** `1 of 2`\n- **Candidate:** `{head}`\n- **Verdict:** `APPROVED`\n"
                 "\n## Checks\n- CHK-01: PASS — read FINAL_DELIVERABLE/n.md\n")
         stray = qa / "REVIEW-round-1.md"
-        stray.write_text(text)
+        stray.write_text(text, encoding="utf-8")
         self.assertEqual(json.loads(self.atlas("approval", str(self.project), "--json").stdout)["code"], "NO_REVIEW")
         stray.unlink()
         finish = self.atlas("fishbone", "finish", str(self.project))
@@ -478,7 +478,7 @@ class TestV6Remediation(unittest.TestCase):
         self.assertEqual(review["agent"], "codex")
         report = self.project / review["report"]
         report.parent.mkdir(parents=True)
-        report.write_text(text)
+        report.write_text(text, encoding="utf-8")
         self.assertNotEqual(self.atlas("approval", str(self.project)).returncode, 0)
         self.env["FAKE_JOB_STATUS"] = json.dumps({"FB-01": "completed", "REVIEW-1": "completed"})
         self.env["FAKE_REVIEW_MODEL"] = "gemini-test"
