@@ -136,8 +136,98 @@ def retry_counts(project, job, entry):
     return entry.get("launch_retries", 0), entry.get("check_failures", 0)
 
 
-def _select_reviewer(prof, models, author_vendors):
-    """Pick the first reviewer (agent, model) whose vendor is outside author_vendors (R6)."""
+AGENT_VENDORS = fishbone.AGENT_VENDORS
+REVIEWER_ORDER = ("claude", "codex", "antigravity")
+GATE_OPTIONS = ("Install or enable another vendor CLI", "Accept review by {vendor} (same as an author)",
+                "Skip final review for this run")
+
+
+def installed_agents(orca):
+    """P3-R1: agent ids Orca reports installed, limited to the four known ones; None if discovery fails."""
+    try:
+        out = subprocess.run([orca, "agent", "installed", "--environment", "local", "--json"],
+                             capture_output=True, text=True, encoding="utf-8", errors="replace")
+        receipt = decode_receipt(out.stdout)
+        if out.returncode != 0 or receipt.get("ok") is not True:
+            return None
+        return {row["id"] for row in receipt["result"]["agents"] if row.get("id") in AGENT_VENDORS}
+    except (OSError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def plan_vendors(kit_root, installed):
+    """P3-R1: reserve one vendor for review at planning time. No model is launched to probe."""
+    profiles = bots.load_all_bots(kit_root, include_optional=True)
+    tier = bots.load_models(kit_root).get("tiers", {}).get("review-xvendor", {})
+    # codex runs without --model, so it needs no tier entry.
+    usable = {agent for agent in AGENT_VENDORS if agent == "codex" or tier.get(agent)}
+    pool = usable & installed if installed is not None else usable
+    vendors = {AGENT_VENDORS[agent] for agent in pool}
+    authors = {role: prof.get("agent") or "antigravity" for role, prof in sorted(profiles.items())
+               if role not in {"gauge", "atlas"}}
+    author_vendors = {AGENT_VENDORS.get(agent) for agent in authors.values()}
+    gauge = (profiles.get("gauge") or {}).get("agent") or "antigravity"
+
+    def pick(agent):
+        return {"agent": agent, "model": tier.get(agent), "vendor": AGENT_VENDORS[agent]}
+
+    def first(vendor):
+        return next(agent for agent in (*REVIEWER_ORDER, "gemini") if agent in pool and AGENT_VENDORS[agent] == vendor)
+
+    reviewer = None
+    if gauge in pool and AGENT_VENDORS[gauge] not in author_vendors:
+        reviewer = pick(gauge)
+    else:
+        spare = next((a for a in REVIEWER_ORDER if a in pool and AGENT_VENDORS[a] not in author_vendors), None)
+        if spare:
+            reviewer = pick(spare)
+        elif len(vendors) == 2 and AGENT_VENDORS.get(gauge) in vendors:
+            builder = first(next(v for v in vendors if v != AGENT_VENDORS[gauge]))
+            authors = {role: builder for role in authors}
+            reviewer = pick(first(AGENT_VENDORS[gauge]))
+    plan = {"reviewer": reviewer, "authors": authors, "available": sorted(vendors)}
+    if installed is None:
+        plan["discovery"] = "unavailable"
+    return plan
+
+
+def ensure_reviewer_gate(project, orca, question, vendor):
+    """P3-R2: one owner gate per run. Request ids are saved before each call and reused on replay."""
+    def claim(run):
+        gate = run.setdefault("reviewer_gate", {})
+        gate.setdefault("task_request", str(uuid4()))
+        gate.setdefault("gate_request", str(uuid4()))
+        gate.setdefault("question", question)
+        gate.setdefault("vendor", vendor)
+
+    gate = update_run(project, claim)["reviewer_gate"]
+    if gate.get("gate_id"):
+        return gate
+    if not gate.get("task_id"):
+        task = read_orca(orca, "task-create", "--spec", f"Atlas reviewer availability for {project.name}",
+                         "--task-title", f"atlas: reviewer gate {project.name}",
+                         "--retry-request", gate["task_request"])
+        task_id = (task.get("task") or {}).get("id") or task.get("taskId")
+        if not task_id:
+            raise ValueError("task-create returned no task id")
+        gate = update_run(project, lambda run: run["reviewer_gate"].update(task_id=task_id))["reviewer_gate"]
+    options = [option.format(vendor=gate["vendor"]) for option in GATE_OPTIONS]
+    created = read_orca(orca, "gate-create", "--task", gate["task_id"], "--question", gate["question"],
+                        "--options", json.dumps(options), "--retry-request", gate["gate_request"])
+    gate_id = (created.get("gate") or {}).get("id") or created.get("gateId")
+    return update_run(project, lambda run: run["reviewer_gate"].update(gate_id=gate_id))["reviewer_gate"]
+
+
+def _select_reviewer(prof, models, author_vendors, reserved=None):
+    """Pick the first reviewer (agent, model) whose vendor is outside author_vendors (R6).
+
+    A reviewer reserved by `atlas plan-vendors` wins while it stays independent, or when the owner
+    accepted a same-vendor review at the reviewer gate.
+    """
+    if reserved and reserved.get("agent") and (
+            reserved.get("accepted_same_vendor")
+            or model_vendor(reserved["agent"], reserved.get("model")) not in author_vendors):
+        return reserved["agent"], reserved.get("model")
     tier = prof.get("model") or "review-xvendor"
     default_agent = prof.get("agent") or "antigravity"
     default_model = (
@@ -165,6 +255,8 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
     jobs = {job["id"]: job for job in state["jobs"]}
     started = started if started is not None else read_ledger(project / LEDGER)
     retries = retries or set()
+    vendors = fishbone.vendor_plan(project) or {}
+    author_agents = vendors.get("authors") or {}
     active_count = _active_attempts(jobs, started, retries)
     budget = max(0, MAX_WAVE - active_count)
     starts, skipped = [], []
@@ -187,7 +279,7 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
             skipped.append((ident, f"unknown role '{role}'"))
         else:
             prof = profiles[role]
-            agent = job.get("agent") or prof.get("agent") or "antigravity"
+            agent = job.get("agent") or author_agents.get(role) or prof.get("agent") or "antigravity"
             model = None
             if role == "gauge" and not job.get("agent") and job.get("needs"):
                 author_vendors = set()
@@ -196,12 +288,13 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
                     need_job = jobs.get(need) or {}
                     need_role = str(need_job.get("owner", "")).strip().lower()
                     need_prof = profiles.get(need_role) or {}
-                    need_agent = need_entry.get("agent") or need_job.get("agent") or need_prof.get("agent")
+                    need_agent = (need_entry.get("agent") or need_job.get("agent") or author_agents.get(need_role)
+                                  or need_prof.get("agent"))
                     need_model = need_entry.get("model")
                     if not need_model and need_agent in {"antigravity", "claude"}:
                         need_model = bots.resolve_model(models, need_prof.get("model") or "balanced", need_agent)
                     author_vendors.add(model_vendor(need_agent, need_model))
-                picked_agent, picked_model = _select_reviewer(prof, models, author_vendors)
+                picked_agent, picked_model = _select_reviewer(prof, models, author_vendors, vendors.get("reviewer"))
                 if not picked_agent:
                     vendors_str = ", ".join(sorted(author_vendors))
                     skipped.append((ident, f"no independent reviewer vendor (authors: {vendors_str}); create an owner gate"))

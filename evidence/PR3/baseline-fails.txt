@@ -1,0 +1,197 @@
+FFFF.FFFFF
+======================================================================
+FAIL: test_doctor_detects_skill_and_asset_drift (test_pr3_review.DriftTests.test_doctor_detects_skill_and_asset_drift)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 258, in test_doctor_detects_skill_and_asset_drift
+    self.assertIn("PARITY: DRIFT (SKILL.md (diverged))", rig.atlas("doctor", env=env).stdout)
+AssertionError: 'PARITY: DRIFT (SKILL.md (diverged))' not found in 'Kit root:   /private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline\nOrca CLI:   /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpsh1jp2hu/fakebin/orca\nOrca ver:   unknown\nPARITY: OK\nOrca status: UNREACHABLE\n'
+
+======================================================================
+FAIL: test_completion_recovery_beyond_first_page (test_pr3_review.ReviewTests.test_completion_recovery_beyond_first_page)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 182, in test_completion_recovery_beyond_first_page
+    self.assertEqual((code, data["code"]), (0, "APPROVED"))
+AssertionError: Tuples differ: (2, 'ERROR') != (0, 'APPROVED')
+
+First differing element 0:
+2
+0
+
+- (2, 'ERROR')
++ (0, 'APPROVED')
+
+======================================================================
+FAIL: test_review_dedup_and_round_guards (test_pr3_review.ReviewTests.test_review_dedup_and_round_guards)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 200, in test_review_dedup_and_round_guards
+    self.assertIn("escalate: two rounds used", third.stderr)
+AssertionError: 'escalate: two rounds used' not found in "usage: atlas review [-h] [--round {1,2}] [--preflight] project_dir\natlas review: error: argument --round: invalid choice: '3' (choose from 1, 2)\n"
+
+======================================================================
+FAIL: test_review_evidence_fail_closed_matrix (test_pr3_review.ReviewTests.test_review_evidence_fail_closed_matrix)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 145, in test_review_evidence_fail_closed_matrix
+    self.assertIn("Browser:", missing_browser.stderr)
+AssertionError: 'Browser:' not found in ''
+
+======================================================================
+FAIL: test_round_two_scope (test_pr3_review.ReviewTests.test_round_two_scope)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 227, in test_round_two_scope
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 2 != 0 : REVIEW BLOCKED: [Errno 2] No such file or directory: '/private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpeaevxafr/repo/projects/2026-12-05-import/orders/REVIEW-2.md'
+
+
+======================================================================
+FAIL: test_reserve_third_vendor (test_pr3_review.VendorTests.test_reserve_third_vendor)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 257, in json
+    return result, json.loads(result.stdout)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 338, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 356, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 75, in test_reserve_third_vendor
+    result, data = self.plan()
+                   ^^^^^^^^^^^
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 70, in plan
+    result, data = self.rig.json("plan-vendors", self.rig.project, "--json")
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 259, in json
+    raise AssertionError(f"no JSON from {args}: {result.stdout}\n{result.stderr}")
+AssertionError: no JSON from ('plan-vendors', PosixPath('/private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmphww9hsqq/repo/projects/2026-12-05-import'), '--json'): 
+usage: atlas [-h]
+             {doctor,init,projects,status,reconcile,coordinate,fishbone,bots,dispatch,wave,integrate,resume,cleanup,forge-merge,metrics,bench,verify-handoff,review,approval,verify-approval,check-ci,intake,run}
+             ...
+atlas: error: unrecognized arguments: /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmphww9hsqq/repo/projects/2026-12-05-import
+
+
+======================================================================
+FAIL: test_reserved_reviewer_launch_failure_gates_once (test_pr3_review.VendorTests.test_reserved_reviewer_launch_failure_gates_once)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 257, in json
+    return result, json.loads(result.stdout)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 338, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 356, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 119, in test_reserved_reviewer_launch_failure_gates_once
+    self.plan()
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 70, in plan
+    result, data = self.rig.json("plan-vendors", self.rig.project, "--json")
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 259, in json
+    raise AssertionError(f"no JSON from {args}: {result.stdout}\n{result.stderr}")
+AssertionError: no JSON from ('plan-vendors', PosixPath('/private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpa5jc7qh8/repo/projects/2026-12-05-import'), '--json'): 
+usage: atlas [-h]
+             {doctor,init,projects,status,reconcile,coordinate,fishbone,bots,dispatch,wave,integrate,resume,cleanup,forge-merge,metrics,bench,verify-handoff,review,approval,verify-approval,check-ci,intake,run}
+             ...
+atlas: error: unrecognized arguments: /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpa5jc7qh8/repo/projects/2026-12-05-import
+
+
+======================================================================
+FAIL: test_two_vendors_reassign_authors (test_pr3_review.VendorTests.test_two_vendors_reassign_authors)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 257, in json
+    return result, json.loads(result.stdout)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 338, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 356, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 87, in test_two_vendors_reassign_authors
+    result, data = self.plan()
+                   ^^^^^^^^^^^
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 70, in plan
+    result, data = self.rig.json("plan-vendors", self.rig.project, "--json")
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 259, in json
+    raise AssertionError(f"no JSON from {args}: {result.stdout}\n{result.stderr}")
+AssertionError: no JSON from ('plan-vendors', PosixPath('/private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpnxlf7c41/repo/projects/2026-12-05-import'), '--json'): 
+usage: atlas [-h]
+             {doctor,init,projects,status,reconcile,coordinate,fishbone,bots,dispatch,wave,integrate,resume,cleanup,forge-merge,metrics,bench,verify-handoff,review,approval,verify-approval,check-ci,intake,run}
+             ...
+atlas: error: unrecognized arguments: /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpnxlf7c41/repo/projects/2026-12-05-import
+
+
+======================================================================
+FAIL: test_vendor_fallback_and_single_gate (test_pr3_review.VendorTests.test_vendor_fallback_and_single_gate)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 257, in json
+    return result, json.loads(result.stdout)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 338, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 356, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 99, in test_vendor_fallback_and_single_gate
+    result, data = self.plan()
+                   ^^^^^^^^^^^
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr3_review.py", line 70, in plan
+    result, data = self.rig.json("plan-vendors", self.rig.project, "--json")
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 259, in json
+    raise AssertionError(f"no JSON from {args}: {result.stdout}\n{result.stderr}")
+AssertionError: no JSON from ('plan-vendors', PosixPath('/private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpa3kbnlph/repo/projects/2026-12-05-import'), '--json'): 
+usage: atlas [-h]
+             {doctor,init,projects,status,reconcile,coordinate,fishbone,bots,dispatch,wave,integrate,resume,cleanup,forge-merge,metrics,bench,verify-handoff,review,approval,verify-approval,check-ci,intake,run}
+             ...
+atlas: error: unrecognized arguments: /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpa3kbnlph/repo/projects/2026-12-05-import
+
+
+----------------------------------------------------------------------
+Ran 10 tests in 10.097s
+
+FAILED (failures=9)
+Installing Orca Consulting Firm v6 from: /private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline
+  Linked CLI:      /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpsh1jp2hu/bin/atlas -> /private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/bin/atlas
+  Installed skill: /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpsh1jp2hu/skill/SKILL.md (assets: copy)
+
+NOTE: Add /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpsh1jp2hu/bin to your PATH if 'atlas' is not found.

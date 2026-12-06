@@ -48,6 +48,11 @@ def _link_or_copy(src: Path, dst: Path, *, copy_mode: bool) -> str:
         return "copy-fallback"
 
 
+def render_skill(skill_dest: Path) -> str:
+    """The installed SKILL.md text. `atlas doctor` imports this so installer and drift check agree."""
+    return (KIT_ROOT / "skills" / "atlas" / "SKILL.md").read_text(encoding="utf-8").replace("__SKILL_DIR__", str(skill_dest))
+
+
 def install(
     *,
     force: bool = False,
@@ -100,9 +105,7 @@ def install(
         if src.is_dir():
             modes.add(_link_or_copy(src, skill_dest / name, copy_mode=copy_mode))
 
-    skill_src = KIT_ROOT / "skills" / "atlas" / "SKILL.md"
-    rendered = skill_src.read_text(encoding="utf-8").replace("__SKILL_DIR__", str(skill_dest))
-    (skill_dest / "SKILL.md").write_text(rendered, encoding="utf-8")
+    (skill_dest / "SKILL.md").write_text(render_skill(skill_dest), encoding="utf-8")
     print(f"  Installed skill: {skill_dest / 'SKILL.md'} (assets: {', '.join(sorted(modes))})")
 
     path_entries = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]

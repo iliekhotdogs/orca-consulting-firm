@@ -336,7 +336,8 @@ class Rig:
         final.write_text("assembled", encoding="utf-8")
         evidence = self.project / "verification" / "evidence" / "FISHBONE-OUTCOME.md"
         evidence.parent.mkdir(parents=True, exist_ok=True)
-        evidence.write_text(f"Check: {self.board['outcome_check']}\nObserved: works\nResult: PASS\n", encoding="utf-8")
+        evidence.write_text(f"Check: {self.board['outcome_check']}\nObserved: works at {time.time_ns()}\nResult: PASS\n",
+                            encoding="utf-8")
         self.commit("candidate")
         result = self.atlas("fishbone", "finish", self.project)
         assert result.returncode == 0, result.stdout + result.stderr

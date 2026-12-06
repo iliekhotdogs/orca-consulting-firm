@@ -4,6 +4,9 @@
 - **Candidate:** `<40-hex commit SHA>`
 - **Verdict:** `APPROVED` | `CHANGES_REQUIRED` | `ESCALATE_CIRCUIT_BREAKER`
 
+## Checks
+- CHK-01: PASS | FAIL — <observed result or evidence path> (one line per required check in the order)
+
 ## Blocking findings
 - None (or list each blocking finding with file path and AC ID).
 

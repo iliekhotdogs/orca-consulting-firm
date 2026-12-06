@@ -218,6 +218,13 @@ def fingerprint(project, job, criteria, rows, attempt=None):
 
 
 REMOTE_REQUIRES = {"release", "push", "deploy", "remote_merge"}
+AGENT_VENDORS = {"claude": "anthropic", "codex": "openai", "antigravity": "google", "gemini": "google"}
+
+
+def vendor_plan(project):
+    """P3-R1: the reviewer and author agents `atlas plan-vendors` recorded on the board, or None."""
+    data = json.loads((project / BOARD).read_text(encoding="utf-8"))
+    return data.get("vendors") if isinstance(data.get("vendors"), dict) else None
 
 
 def is_remote_job(job):
@@ -338,6 +345,13 @@ def lint_plan(project, kit_root=None):
             for need in job["needs"]:
                 if is_remote_job(jobs[need]):
                     errors.append(f"local job {ident} depends on remote job {need}")
+
+    vendors = data.get("vendors") or {}
+    reviewer = vendors.get("reviewer") or {}
+    if reviewer and not reviewer.get("accepted_same_vendor"):
+        author_vendors = {AGENT_VENDORS.get(agent) for agent in (vendors.get("authors") or {}).values()}
+        if reviewer.get("vendor") in author_vendors:
+            errors.append(f"vendors: reviewer vendor {reviewer.get('vendor')} is also an author vendor")
 
     bones = {}
     for ident, job in jobs.items():
