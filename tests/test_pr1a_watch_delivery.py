@@ -1,11 +1,13 @@
 """PR 1a: watcher, wake claims, exact-run reattach, crash recovery and the delivery receipt."""
 
 import json
-import os
 import subprocess
+import sys
 import time
 import unittest
+from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import ATLAS, Rig, board, forge
 
 FAST = {"ATLAS_WATCH_BACKOFF": "0.01", "ATLAS_NO_WATCH": "0"}
