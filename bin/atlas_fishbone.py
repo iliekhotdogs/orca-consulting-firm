@@ -217,6 +217,16 @@ def fingerprint(project, job, criteria, rows, attempt=None):
     return proof
 
 
+REMOTE_REQUIRES = {"release", "push", "deploy", "remote_merge"}
+
+
+def is_remote_job(job):
+    """P2-R3: a job that needs a release, push, deploy or remote merge is outside local completion."""
+    requires = job.get("requires") or []
+    requires = [requires] if isinstance(requires, str) else requires
+    return any(str(value).strip().lower() in REMOTE_REQUIRES for value in requires)
+
+
 def inspect(project):
     data, jobs, criteria, order = load_plan(project)
     rows = {}
@@ -246,6 +256,7 @@ def inspect(project):
         "jobs": list(rows.values()),
         "next": next((ident for ident in jobs if rows[ident]["status"] in {"READY", "STALE"}), None),
         "complete": all(row["status"] == "VERIFIED" for row in rows.values()),
+        "local_complete": all(row["status"] == "VERIFIED" or is_remote_job(row) for row in rows.values()),
         "dag": compute_dag_metrics(jobs, order),
     }
 
@@ -321,6 +332,12 @@ def lint_plan(project, kit_root=None):
             bot_supports_tool = bots_mod.bot_supports_tool
         except Exception:
             bot_profiles = {}
+
+    for ident, job in jobs.items():
+        if not is_remote_job(job):
+            for need in job["needs"]:
+                if is_remote_job(jobs[need]):
+                    errors.append(f"local job {ident} depends on remote job {need}")
 
     bones = {}
     for ident, job in jobs.items():
@@ -420,7 +437,7 @@ def outcome_proof(project, state, package_digest, candidate=None):
         "candidate": candidate,
         "outcome": state["outcome"],
         "check": state["outcome_check"],
-        "jobs": {job["id"]: job["proof"] for job in state["jobs"]},
+        "jobs": {job["id"]: job["proof"] for job in state["jobs"] if not is_remote_job(job)},
         "package": package_digest,
         "files": {OUTCOME_EVIDENCE: read_digest(local_path(project, OUTCOME_EVIDENCE))},
     }
@@ -446,7 +463,7 @@ def write_receipt(receipt, proof, evidence_key):
 
 
 def finish(project, state, package_digest, candidate=None):
-    if not state["complete"]:
+    if not state.get("local_complete", state["complete"]):
         raise ValueError("Close all Fishbone jobs before recording the outcome check")
     verify_evidence(project, OUTCOME_EVIDENCE, state["outcome_check"])
     proof = outcome_proof(project, state, package_digest, candidate)
@@ -454,7 +471,7 @@ def finish(project, state, package_digest, candidate=None):
 
 
 def outcome_receipt(project, state, package_digest, candidate=None):
-    if not state["complete"]:
+    if not state.get("local_complete", state["complete"]):
         raise ValueError("The Fishbone plan has unverified jobs")
     receipt = receipt_path(project, "outcome")
     try:

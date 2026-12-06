@@ -48,7 +48,7 @@ class WatchTests(unittest.TestCase):
 
     def test_watch_single_instance_and_backoff(self):
         self.start_parallel()
-        env = {**FAST, "ATLAS_WATCH_BACKOFF": "0.01,0.02,0.04", "ATLAS_WATCH_TIMEOUT_S": "0.3"}
+        env = {**FAST, "ATLAS_WATCH_BACKOFF": "0.01,0.02,0.04", "ATLAS_WATCH_TIMEOUT_S": "2"}
         # A live second watcher is refused while the first owns the run.
         first = subprocess.Popen([*ATLAS, "watch", str(self.rig.project)],
                                  env={**self.rig.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

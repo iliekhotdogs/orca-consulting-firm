@@ -217,28 +217,26 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
                 continue
             starts.append({"job": ident, "role": role, "agent": agent, "model": model})
     repo = repo_root(project)
-    parallel = sum(s["role"] == "forge" for s in starts) > 1
-    isolated_batch = parallel or any(
-        entry.get("isolated") and ident in jobs and jobs[ident]["status"] != "VERIFIED"
+    # P2-R1: a writer shares the checkout only when no other writer may still change it.
+    busy = any(
+        ident in jobs and jobs[ident]["status"] != "VERIFIED" and ident not in retries
+        and is_writer(jobs[ident]["owner"]) and (
+            classify(entry) in {"active", "failed_live", "unresolved"}
+            or entry.get("isolated") and (entry.get("integration") or {}).get("state") != "closed")
         for ident, entry in started.items()
-    ) or (sum(start["role"] == "forge" for start in starts) == 1 and any(
-        ident in started and row["status"] != "VERIFIED" and row["owner"].strip().lower() == "forge"
-        for ident, row in jobs.items()
-    ))
+    )
+    isolate = busy or sum(s["role"] == "forge" for s in starts) > 1
     for start in starts:
         job = start["job"]
-        if isolated_batch:
+        if isolate and is_writer(start["role"]):
             # The first Git worktree is the registered repo, even in a linked checkout.
             raw_main = git(repo, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0].removeprefix("worktree ")
             main = str(Path(raw_main).resolve())
+            # Pin the base to the exact commit: a branch can move between launch and merge.
             try:
-                base = git(repo, "symbolic-ref", "--short", "HEAD")
-            except subprocess.CalledProcessError:
-                base = git(repo, "rev-parse", "HEAD")
-            try:
-                base_sha = git(repo, "rev-parse", "HEAD")
-            except subprocess.CalledProcessError:
-                base_sha = None
+                base_sha = base = git(repo, "rev-parse", "HEAD")
+            except subprocess.CalledProcessError:  # no commit yet: run_wave refuses before launch
+                base_sha, base = None, git(repo, "symbolic-ref", "--short", "HEAD")
             start["isolated"] = True
             start["base_sha"] = base_sha
             start["worktree"] = ["--worktree", "new-top-level", "--repo", f"path:{main}",
@@ -248,6 +246,13 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
             start["base_sha"] = None
             start["worktree"] = ["--worktree", f"path:{repo}"]
     return starts, skipped
+
+
+WRITER_ROLES = {"forge", "quill", "scout"}
+
+
+def is_writer(role):
+    return str(role or "").strip().lower() in WRITER_ROLES
 
 
 def git(directory, *args):
@@ -348,9 +353,13 @@ def decode_receipt(output):
 
 
 def command(orca, project, start, entry=None, item=None):
-    cmd = [orca, "orchestration", "worker-start", "--environment", "local", "--json",
-           "--agent", start["agent"], *start["worktree"]]
     entry = entry or {}
+    worktree = list(start["worktree"])
+    if "--name" in worktree and entry.get("request_id"):
+        index = worktree.index("--name") + 1
+        worktree[index] = f"{start['job'].lower()}-{entry['request_id'][:8]}"
+    cmd = [orca, "orchestration", "worker-start", "--environment", "local", "--json",
+           "--agent", start["agent"], *worktree]
     previous = entry.get("retry_of")
     if previous:
         cmd += ["--task", entry["task_id"], "--retry-of", previous]
@@ -829,18 +838,14 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
                 entry["integration"] = integ
                 save()
             else:
-                try:
-                    proj_rel = project.resolve().relative_to(repo).as_posix()
-                except ValueError:
-                    proj_rel = ""
-                excludes = [":(exclude).atlas"]
-                if proj_rel and proj_rel != ".":
-                    excludes.extend([f":(exclude){proj_rel}/.atlas", f":(exclude){proj_rel}/.atlas-fishbone"])
-                else:
-                    excludes.append(":(exclude).atlas-fishbone")
-                dirty = git(repo, "status", "--porcelain", "--", ".", *excludes)
-                if dirty:
-                    raise ValueError(f"{job_id}: checkout has uncommitted changes before merge")
+                excludes = _atlas_excludes(repo, project)
+                if _z(git(repo, "diff", "--cached", "--name-only", "-z", "--", ".", *excludes)):
+                    raise ValueError(f"{job_id}: checkout has staged changes before merge")
+                # P2-R1: unrelated edits stay put; only edits the merge would touch block it. Never stash.
+                changed = set(_z(git(repo, "diff", "--name-only", "-z", f"HEAD...{worker_sha}")))
+                overlap = sorted(_dirty_paths(repo, excludes) & changed)
+                if overlap:
+                    raise ValueError(f"{job_id}: uncommitted changes overlap the merge: {', '.join(overlap)}")
                 git(repo, "merge", "--no-ff", "--no-edit", worker_sha)
                 fault("after_git_merge")
                 merge_commit = git(repo, "rev-parse", "HEAD")
@@ -848,6 +853,9 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
                 entry["integration"] = integ
                 save()
                 merged = True
+
+        if not isolated:
+            _handoff_commit(repo, project, rows[job_id], job_id)
 
         # 4. Mechanical Fishbone close (R2.4).
         refreshed = fishbone.inspect(project)
@@ -871,6 +879,51 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
             "already_verified": False,
             "integration": integ,
         }
+
+
+def _z(output):
+    return [part for part in output.split("\0") if part]
+
+
+def _atlas_excludes(repo, project):
+    try:
+        proj_rel = project.resolve().relative_to(repo).as_posix()
+    except ValueError:
+        proj_rel = ""
+    excludes = [":(exclude).atlas"]
+    if proj_rel and proj_rel != ".":
+        excludes.extend([f":(exclude){proj_rel}/.atlas", f":(exclude){proj_rel}/.atlas-fishbone"])
+    else:
+        excludes.append(":(exclude).atlas-fishbone")
+    return excludes
+
+
+def _dirty_paths(repo, excludes):
+    """Repo-relative paths that differ from HEAD (staged, unstaged or untracked)."""
+    return set(_z(git(repo, "diff", "--name-only", "-z", "HEAD", "--", ".", *excludes))) | set(
+        _z(git(repo, "ls-files", "--others", "--exclude-standard", "-z", "--", ".", *excludes)))
+
+
+def _declared_paths(repo, project, job, job_id):
+    rel = project.resolve().relative_to(repo).as_posix()
+    rel = "" if rel == "." else rel + "/"
+    paths = [out.removeprefix("repo:") if out.startswith("repo:") else rel + out for out in job.get("outputs") or []]
+    return [p.rstrip("/") for p in paths] + [rel + f"handoffs/HANDOFF-{job_id}.md", rel + fishbone.evidence_path(job_id)]
+
+
+def _handoff_commit(repo, project, job, job_id):
+    """P2-R1: a shared-checkout writer hands off by committing exactly its declared paths."""
+    if subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "HEAD"],
+                      capture_output=True).returncode:
+        return None  # no commit yet: there is no isolated branch to merge against
+    declared = _declared_paths(repo, project, job, job_id)
+    dirty = sorted(path for path in _dirty_paths(repo, _atlas_excludes(repo, project))
+                   if any(path == d or path.startswith(d + "/") for d in declared))
+    if not dirty:
+        return None
+    git(repo, "add", "--", *dirty)
+    git(repo, "commit", "-q", "-m", f"atlas: {job_id} handoff", "--", *dirty)
+    return git(repo, "rev-parse", "HEAD")
 
 
 def cleanup_worktrees(project: Path, orca: str, only=None):

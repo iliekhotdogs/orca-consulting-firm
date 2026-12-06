@@ -8,6 +8,7 @@ runs against real commits. Tests change worker lifecycle by editing the state th
 import fcntl
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -224,9 +225,23 @@ class Rig:
             "tasks": {}, "dispatches": {}, "requests": {}, "installed": ["codex", "antigravity", "claude"],
         }), encoding="utf-8")
         fake = write_fake_script(self.root / "fakebin", "orca", "#!" + sys.executable + "\n" + FAKE_ORCA)
+        # Trace every git call; log remote subcommands and gh, and never let them run.
+        self.git_trace = self.root / "git-trace.jsonl"
+        self.remote_log = self.root / "remote.jsonl"
+        tracer = (
+            "#!" + sys.executable + "\nimport json, os, sys\n"
+            f"TRACE, REMOTE, REAL = {str(self.git_trace)!r}, {str(self.remote_log)!r}, {shutil.which('git')!r}\n"
+            "args = sys.argv[1:]\n"
+            "open(TRACE, 'a').write(json.dumps(args) + '\\n')\n"
+            "if os.path.basename(sys.argv[0]) == 'gh' or set(args) & {'push', 'fetch', 'pull', 'remote'}:\n"
+            "    open(REMOTE, 'a').write(json.dumps(sys.argv) + '\\n'); sys.exit(1)\n"
+            "os.execv(REAL, [REAL, *args])\n")
+        write_fake_script(self.root / "pathbin", "git", tracer)
+        write_fake_script(self.root / "pathbin", "gh", tracer)
         self.env = {**os.environ, "ORCA_CLI_COMMAND": str(fake), "FAKE_STATE": str(self.state_path),
                     "FAKE_LOG": str(self.log), "HOME": str(self.home), "ATLAS_NO_WATCH": "1",
-                    "ATLAS_SKILL_DIR": str(self.root / "no-skill"), "PYTHONDONTWRITEBYTECODE": "1"}
+                    "ATLAS_SKILL_DIR": str(self.root / "no-skill"), "PYTHONDONTWRITEBYTECODE": "1",
+                    "PATH": f"{self.root / 'pathbin'}{os.pathsep}{os.environ['PATH']}"}
 
     def close(self):
         self.tmp.cleanup()
@@ -252,6 +267,14 @@ class Rig:
             state = self.state()
             fn(state)
             self.state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    def git_calls(self):
+        if not self.git_trace.exists():
+            return []
+        return [json.loads(line) for line in self.git_trace.read_text().splitlines()]
+
+    def remote_calls(self):
+        return self.remote_log.read_text().splitlines() if self.remote_log.exists() else []
 
     def calls(self, verb=None):
         if not self.log.is_dir():
@@ -324,7 +347,7 @@ class Rig:
         import hashlib
         files = {}
         for path in sorted(self.root.rglob("*")):
-            if path.is_file() and self.log not in path.parents and path.name not in {"fake-state.json",
+            if path.is_file() and self.log not in path.parents and path.name not in {"fake-state.json", "git-trace.jsonl",
                                                                                    "fake-state.json.lock"}:
                 files[str(path.relative_to(self.root))] = hashlib.sha256(path.read_bytes()).hexdigest()
         return {"files": files, "refs": git(self.repo, "for-each-ref"), "index": git(self.repo, "ls-files", "-s"),

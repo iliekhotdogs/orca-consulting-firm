@@ -1,0 +1,50 @@
+.FFE.FE
+======================================================================
+ERROR: test_staggered_scout_handoff_preserves_unrelated_edits (test_pr2_checkout.CheckoutTests.test_staggered_scout_handoff_preserves_unrelated_edits)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr2_checkout.py", line 41, in test_staggered_scout_handoff_preserves_unrelated_edits
+    self.assertNotEqual(data["status"], "blocked", data["blockers"])
+                        ~~~~^^^^^^^^^^
+KeyError: 'status'
+
+======================================================================
+ERROR: test_pending_release_does_not_block_local_delivery (test_pr2_checkout.LocalCompletionTests.test_pending_release_does_not_block_local_delivery)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr2_checkout.py", line 120, in test_pending_release_does_not_block_local_delivery
+    self.assertEqual((state["complete"], state["local_complete"]), (False, True))
+                                         ~~~~~^^^^^^^^^^^^^^^^^^
+KeyError: 'local_complete'
+
+======================================================================
+FAIL: test_isolated_base_pinned_to_sha (test_pr2_checkout.CheckoutTests.test_isolated_base_pinned_to_sha)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr2_checkout.py", line 74, in test_isolated_base_pinned_to_sha
+    self.assertEqual(call[call.index("--base-branch") + 1], base)
+AssertionError: 'main' != '8f6deaa2387431991d32441028d7b2cd37b6592a'
+- main
++ 8f6deaa2387431991d32441028d7b2cd37b6592a
+
+
+======================================================================
+FAIL: test_overlapping_dirty_path_blocks_merge (test_pr2_checkout.CheckoutTests.test_overlapping_dirty_path_blocks_merge)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr2_checkout.py", line 66, in test_overlapping_dirty_path_blocks_merge
+    self.assertTrue(any("overlap the merge" in why for _job, why in data["blockers"]), data["blockers"])
+AssertionError: False is not true : [['FB-01', 'FB-01: checkout has uncommitted changes before merge'], ['FB-02', 'FB-02: checkout has uncommitted changes before merge']]
+
+======================================================================
+FAIL: test_local_job_cannot_need_remote_job (test_pr2_checkout.LocalCompletionTests.test_local_job_cannot_need_remote_job)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr2_checkout.py", line 135, in test_local_job_cannot_need_remote_job
+    self.assertIn("local job FB-02 depends on remote job FB-01", data["errors"])
+AssertionError: 'local job FB-02 depends on remote job FB-01' not found in []
+
+----------------------------------------------------------------------
+Ran 7 tests in 10.884s
+
+FAILED (failures=3, errors=2)

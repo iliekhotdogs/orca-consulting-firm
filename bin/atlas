@@ -1007,9 +1007,10 @@ def verify_approval(
     plan = None
     if target_package == "FINAL_DELIVERABLE" and fishbone.enabled(project_dir):
         plan = fishbone_summary(project_dir)
-        if not plan["complete"]:
+        if not plan.get("local_complete", plan["complete"]):
             pending = ", ".join(
-                f"{job['id']} ({job['status']})" for job in plan.get("jobs", []) if job["status"] != "VERIFIED"
+                f"{job['id']} ({job['status']})" for job in plan.get("jobs", [])
+                if job["status"] != "VERIFIED" and not fishbone.is_remote_job(job)
             )
             detail = plan.get("error") or pending
             return 2, {"valid": False, "code": "FISHBONE_INCOMPLETE", "message": detail}
@@ -1403,8 +1404,8 @@ def cmd_deliver(args) -> int:
         deferred = sorted(job for job, entry in entries.items()
                           if entry.get("isolated") and entry.get("worktree_path")
                           and not (entry.get("integration") or {}).get("cleaned_up"))
-        pending_remote = sorted(row["id"] for row in state["jobs"] if fishbone.is_remote_job(row)) \
-            if hasattr(fishbone, "is_remote_job") else []
+        pending_remote = sorted(row["id"] for row in state["jobs"]
+                                if fishbone.is_remote_job(row) and row["status"] != "VERIFIED")
         fault("before_delivery_receipt")
         record = {"candidate": candidate, "outcome_receipt": outcome, "approval": approval,
                   "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
