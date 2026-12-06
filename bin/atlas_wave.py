@@ -738,12 +738,13 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
             return result
         if any("new-top-level" in start["worktree"] for start in starts):
             # New worktrees see committed project files from the selected base.
-            # A live shared-checkout writer's own paths and Gauge reports in qa/ are not plan files.
+            # A shared-checkout writer's own paths stay dirty until its handoff commit at integration;
+            # they and Gauge reports in qa/ are not plan files.
             repo = Path(repo_root(project))
             _, plan_jobs, _, _ = fishbone.load_plan(project)
             busy = [f":(top,exclude){path}" for job_id, entry in entries.items()
                     if job_id in plan_jobs and not entry.get("isolated")
-                    and classify(entry) in {"active", "unresolved"}
+                    and entry.get("dispatch") and (entry.get("integration") or {}).get("state") != "closed"
                     for path in _declared_paths(repo, project, plan_jobs[job_id], job_id)]
             if git(project, "status", "--porcelain", "--", ".", ":(exclude).atlas", ":(exclude).atlas-fishbone",
                    ":(exclude)qa", *busy):

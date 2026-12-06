@@ -34,6 +34,7 @@ class CheckoutTests(unittest.TestCase):
         early.write_text("draft", encoding="utf-8")
         (rig.project / "qa").mkdir(exist_ok=True)
         (rig.project / "qa" / "PLAN-1.md").write_text("plan report", encoding="utf-8")
+        rig.set_dispatch(rig.ledger()["FB-01"]["dispatch"], "completed", True)  # done, not yet integrated
         second = rig.atlas("wave", rig.project)
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         ledger = rig.ledger()
