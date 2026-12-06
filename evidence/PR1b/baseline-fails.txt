@@ -1,0 +1,88 @@
+EFEEFE
+======================================================================
+ERROR: test_classes (test_pr1b_lifecycle.ClassifyTests.test_classes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1b_lifecycle.py", line 22, in test_classes
+    self.assertEqual(wave.classify(entry("dispatched", True)), "active")
+                     ^^^^^^^^^^^^^
+AttributeError: module 'atlas_wave' has no attribute 'classify'
+
+======================================================================
+ERROR: test_check_failure_budget_then_diagnose (test_pr1b_lifecycle.LifecycleTests.test_check_failure_budget_then_diagnose)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1b_lifecycle.py", line 60, in test_check_failure_budget_then_diagnose
+    self.assertEqual(self.rig.ledger()["FB-01"]["check_failures"], 1)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+KeyError: 'check_failures'
+
+======================================================================
+ERROR: test_delivery_not_blocked_by_live_terminal (test_pr1b_lifecycle.LifecycleTests.test_delivery_not_blocked_by_live_terminal)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1b_lifecycle.py", line 115, in test_delivery_not_blocked_by_live_terminal
+    self.assertEqual(out["classes"]["FB-01"], "done_retained")
+                     ~~~^^^^^^^^^^^
+KeyError: 'classes'
+
+======================================================================
+ERROR: test_launch_retry_budget (test_pr1b_lifecycle.LifecycleTests.test_launch_retry_budget)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1b_lifecycle.py", line 79, in test_launch_retry_budget
+    self.assertEqual(self.rig.ledger()["FB-01"]["launch_retries"], 1)
+                     ~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+KeyError: 'launch_retries'
+
+======================================================================
+FAIL: test_cancel_persists_first_and_stops_only_exact_live (test_pr1b_lifecycle.LifecycleTests.test_cancel_persists_first_and_stops_only_exact_live)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 242, in json
+    return result, json.loads(result.stdout)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 338, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/json/decoder.py", line 356, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1b_lifecycle.py", line 88, in test_cancel_persists_first_and_stops_only_exact_live
+    result, data = self.rig.json("cancel", self.rig.project, "--reason", "owner said stop", "--json")
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/harness.py", line 244, in json
+    raise AssertionError(f"no JSON from {args}: {result.stdout}\n{result.stderr}")
+AssertionError: no JSON from ('cancel', PosixPath('/private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpltvp2myp/repo/projects/2026-12-05-import'), '--reason', 'owner said stop', '--json'): 
+usage: atlas [-h]
+             {doctor,init,projects,status,reconcile,coordinate,fishbone,bots,dispatch,wave,integrate,resume,cleanup,forge-merge,metrics,bench,verify-handoff,review,approval,verify-approval,check-ci,intake,run}
+             ...
+atlas: error: unrecognized arguments: /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpltvp2myp/repo/projects/2026-12-05-import --reason owner said stop
+
+
+======================================================================
+FAIL: test_failed_live_frees_slot_and_is_never_retried (test_pr1b_lifecycle.LifecycleTests.test_failed_live_frees_slot_and_is_never_retried)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1b_lifecycle.py", line 48, in test_failed_live_frees_slot_and_is_never_retried
+    self.assertEqual([r["job"] for r in data["results"]], ["FB-05"])
+AssertionError: Lists differ: [] != ['FB-05']
+
+Second list contains 1 additional elements.
+First extra element 0:
+'FB-05'
+
+- []
++ ['FB-05']
+
+----------------------------------------------------------------------
+Ran 6 tests in 3.896s
+
+FAILED (failures=2, errors=4)

@@ -140,7 +140,7 @@ class TestV6Wave(unittest.TestCase):
         subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
         self.project = root / "projects" / "2026-12-03-greet"
         (self.project / "orders").mkdir(parents=True)
-        (self.project / "BRIEF.md").write_text("# Brief\n\n## 3. Definition of Done\n- [ ] `AC-01:` greet\n- [ ] `AC-02:` note\n", encoding="utf-8")
+        (self.project / "BRIEF.md").write_text("# Brief\n\n- **Active Route:** `Focused`\n\n## 3. Definition of Done\n- [ ] `AC-01:` greet\n- [ ] `AC-02:` note\n", encoding="utf-8")
         (self.project / "FISHBONE.json").write_text(json.dumps(BOARD), encoding="utf-8")
         for job in BOARD["jobs"]:
             (self.project / "orders" / f"{job['id']}.md").write_text("order", encoding="utf-8")
@@ -232,12 +232,15 @@ class TestV6Wave(unittest.TestCase):
             if job == "FB-03":
                 owner_file = self.repo / "owner-notes.txt"
                 owner_file.write_text("Uncommitted owner notes")
-                blocked = self.atlas("fishbone", "close", str(self.project), job)
-                self.assertIn("uncommitted", blocked.stdout)
-                self.assertEqual(owner_file.read_text(), "Uncommitted owner notes")
-                owner_file.rename(self.repo / ".git" / "preserved-owner-notes")
             c = self.atlas("fishbone", "close", str(self.project), job)
             self.assertEqual(c.returncode, 0, c.stdout + c.stderr)
+            if job == "FB-03":
+                # P2-R1: an unrelated edit does not overlap the merge, so it neither blocks nor gets staged.
+                self.assertEqual(owner_file.read_text(), "Uncommitted owner notes")
+                status = subprocess.run(["git", "-C", str(self.repo), "status", "--porcelain", "--", "owner-notes.txt"],
+                                        capture_output=True, text=True, check=True).stdout
+                self.assertEqual(status, "?? owner-notes.txt\n")
+                owner_file.rename(self.repo / ".git" / "preserved-owner-notes")
 
         # Dependent job is now READY and starts alone, in place.
         r = self.atlas("wave", str(self.project), "--json")
@@ -335,7 +338,10 @@ class TestV6Wave(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         forge, _, quill = json.loads(result.stdout)["commands"]
         self.assertEqual(forge[forge.index("--repo") + 1], f"path:{self.repo}")
-        self.assertEqual(forge[forge.index("--base-branch") + 1], "feature/live-base")
+        # P2-R1: the base is pinned to the exact commit, not the branch name.
+        self.assertEqual(forge[forge.index("--base-branch") + 1],
+                         subprocess.run(["git", "-C", str(linked), "rev-parse", "feature/live-base"],
+                                        capture_output=True, text=True, check=True).stdout.strip())
         self.assertEqual(quill[quill.index("--worktree") + 1], "new-top-level")
 
     def test_retry_requires_a_proven_failure_and_reuses_the_same_task(self):

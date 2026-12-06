@@ -1,0 +1,17 @@
+test_delivery_once_then_noop (tests.test_pr1a_watch_delivery.DeliveryTests.test_delivery_once_then_noop) ... ok
+test_after_git_merge_no_replay (tests.test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_after_git_merge_no_replay) ... ok
+test_after_launch_accept_one_launch (tests.test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_after_launch_accept_one_launch) ... ok
+test_exact_run_reattach_and_host_blocker (tests.test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_exact_run_reattach_and_host_blocker) ... ok
+test_fault_hooks_inert_outside_tests (tests.test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_fault_hooks_inert_outside_tests) ... ok
+test_resume_exit_code_on_partial_progress (tests.test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_resume_exit_code_on_partial_progress) ... ok
+test_plan_and_review_launch_recovery (tests.test_pr1a_watch_delivery.ReviewerLaunchTests.test_plan_and_review_launch_recovery) ... ok
+test_wake_claim_once_and_crash_safe (tests.test_pr1a_watch_delivery.WatchTests.test_wake_claim_once_and_crash_safe) ... ok
+test_wake_fallback_single_resume (tests.test_pr1a_watch_delivery.WatchTests.test_wake_fallback_single_resume) ... ok
+test_watch_advances_after_dropped_wake (tests.test_pr1a_watch_delivery.WatchTests.test_watch_advances_after_dropped_wake) ... ok
+test_watch_exit_conditions_and_installs_nothing (tests.test_pr1a_watch_delivery.WatchTests.test_watch_exit_conditions_and_installs_nothing) ... ok
+test_watch_single_instance_and_backoff (tests.test_pr1a_watch_delivery.WatchTests.test_watch_single_instance_and_backoff) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 13.663s
+
+OK

@@ -143,6 +143,19 @@ def load_plan(project):
         unknown = job["needs"].keys() - jobs.keys()
         if unknown:
             raise ValueError(f"{ident} references unknown jobs: {', '.join(sorted(unknown))}")
+    contracts = data.get("open_contracts", [])
+    if not isinstance(contracts, list):
+        raise ValueError("open_contracts must be a list")
+    for index, contract in enumerate(contracts):
+        if not isinstance(contract, dict):
+            raise ValueError(f"open_contracts[{index}] must be an object")
+        require_text(contract.get("contract"), f"open_contracts[{index}].contract")
+        refs = contract.get("jobs")
+        if not isinstance(refs, list) or not refs or any(not isinstance(ref, str) for ref in refs):
+            raise ValueError(f"open_contracts[{index}].jobs must list one or more job IDs")
+        unknown = set(refs) - jobs.keys()
+        if unknown:
+            raise ValueError(f"open_contracts[{index}].jobs references unknown jobs: {', '.join(sorted(unknown))}")
     try:
         order = tuple(TopologicalSorter({ident: job["needs"] for ident, job in jobs.items()}).static_order())
     except CycleError as error:
@@ -168,6 +181,28 @@ def handoff_path(ident):
 
 def evidence_path(ident):
     return f"verification/evidence/{ident}.md"
+
+
+def report_path(ident):
+    """The files-changed note templates/WORK-ORDER.md asks every code job to write."""
+    return f"artifacts/{ident}.md"
+
+
+def is_bookkeeping(ident, path):
+    """Files a worker lists beside its outputs that are not scope creep: its handoff, report and evidence."""
+    return path in {handoff_path(ident), report_path(ident)} or (
+        path.startswith(f"verification/evidence/{ident}") and path[len(f"verification/evidence/{ident}"):][:1] in {".", "-"})
+
+
+def _evidence_lines(text):
+    """Accept the plain `Field: value` form and the markdown `- **Field:** `value`` form workers also write."""
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*[-*]\s+", "", line)
+        line = re.sub(r"^\*\*(\w+):\*\*", r"\1:", line)
+        match = re.match(r"^(\w+):[ \t]*`([^`]*)`[ \t]*$", line)
+        lines.append(f"{match[1]}: {match[2]}" if match else line)
+    return "\n".join(lines)
 
 
 def receipt_path(project, ident):
@@ -204,6 +239,23 @@ def fingerprint(project, job, criteria, rows, attempt=None):
     return proof
 
 
+REMOTE_REQUIRES = {"release", "push", "deploy", "remote_merge"}
+AGENT_VENDORS = {"claude": "anthropic", "codex": "openai", "antigravity": "google", "gemini": "google"}
+
+
+def vendor_plan(project):
+    """P3-R1: the reviewer and author agents `atlas plan-vendors` recorded on the board, or None."""
+    data = json.loads((project / BOARD).read_text(encoding="utf-8"))
+    return data.get("vendors") if isinstance(data.get("vendors"), dict) else None
+
+
+def is_remote_job(job):
+    """P2-R3: a job that needs a release, push, deploy or remote merge is outside local completion."""
+    requires = job.get("requires") or []
+    requires = [requires] if isinstance(requires, str) else requires
+    return any(str(value).strip().lower() in REMOTE_REQUIRES for value in requires)
+
+
 def inspect(project):
     data, jobs, criteria, order = load_plan(project)
     rows = {}
@@ -233,8 +285,34 @@ def inspect(project):
         "jobs": list(rows.values()),
         "next": next((ident for ident in jobs if rows[ident]["status"] in {"READY", "STALE"}), None),
         "complete": all(row["status"] == "VERIFIED" for row in rows.values()),
+        "local_complete": all(row["status"] == "VERIFIED" or is_remote_job(row) for row in rows.values()),
         "dag": compute_dag_metrics(jobs, order),
     }
+
+
+ROUTE_LINE = re.compile(r"^- \*\*Active Route:\*\*\s*`?(\w+)`?", re.M)
+PLAN_REVIEW_LINE = re.compile(r"^- \*\*Plan review:\*\*\s*`?(\w+)`?", re.M | re.I)
+
+
+def brief_route(project):
+    """Return the route recorded by `atlas init`; a board without one is treated as Big."""
+    match = ROUTE_LINE.search((project / "BRIEF.md").read_text(encoding="utf-8"))
+    return match[1].capitalize() if match else "Big"
+
+
+def plan_review_required(project):
+    """R-04: Big always; Focused when open_contracts is non-empty or the brief requires it."""
+    data, _jobs, _criteria, _order = load_plan(project)
+    brief = (project / "BRIEF.md").read_text(encoding="utf-8")
+    reasons = []
+    if brief_route(project) == "Big":
+        reasons.append("route:Big")
+    if data.get("open_contracts"):
+        reasons.append(f"open_contracts:{len(data['open_contracts'])}")
+    override = PLAN_REVIEW_LINE.search(brief)
+    if override and override[1].lower() == "required":
+        reasons.append("brief:required")
+    return {"required": bool(reasons), "reasons": reasons}
 
 
 def compute_dag_metrics(jobs, order):
@@ -283,6 +361,19 @@ def lint_plan(project, kit_root=None):
             bot_supports_tool = bots_mod.bot_supports_tool
         except Exception:
             bot_profiles = {}
+
+    for ident, job in jobs.items():
+        if not is_remote_job(job):
+            for need in job["needs"]:
+                if is_remote_job(jobs[need]):
+                    errors.append(f"local job {ident} depends on remote job {need}")
+
+    vendors = data.get("vendors") or {}
+    reviewer = vendors.get("reviewer") or {}
+    if reviewer and not reviewer.get("accepted_same_vendor"):
+        author_vendors = {AGENT_VENDORS.get(agent) for agent in (vendors.get("authors") or {}).values()}
+        if reviewer.get("vendor") in author_vendors:
+            errors.append(f"vendors: reviewer vendor {reviewer.get('vendor')} is also an author vendor")
 
     bones = {}
     for ident, job in jobs.items():
@@ -339,6 +430,7 @@ def lint_plan(project, kit_root=None):
         "errors": errors,
         "warnings": warnings,
         "dag": dag,
+        "plan_review": plan_review_required(project),
     }
 
 
@@ -360,7 +452,9 @@ def verification_proof(project, ident, verify_handoff, attempt=None, *, state=No
     result = verify_handoff(project, handoff)
     if not result["verified"]:
         raise ValueError("; ".join(result["issues"]))
-    if {item["path"] for item in result["checked_outputs"]} != set(job["outputs"]):
+    listed = {item["path"] for item in result["checked_outputs"]}
+    declared = set(job["outputs"])
+    if {path for path in listed if path in declared or not is_bookkeeping(ident, path)} != declared:
         raise ValueError(f"Handoff for {ident} includes outputs outside the plan")
     verify_evidence(project, evidence_path(ident), job["check"])
     return proof
@@ -372,7 +466,7 @@ def record_verification(project, ident, verify_handoff, attempt=None):
 
 
 def verify_evidence(project, relative_path, planned_check):
-    evidence = local_path(project, relative_path).read_text(encoding="utf-8")
+    evidence = _evidence_lines(local_path(project, relative_path).read_text(encoding="utf-8"))
     if [value.strip() for value in re.findall(r"^Result:[ \t]*([^\n]+)", evidence, re.M)] != ["PASS"]:
         raise ValueError(f"{relative_path} must record a single 'Result: PASS' after verification")
     for field in ("Check", "Observed"):
@@ -389,7 +483,7 @@ def outcome_proof(project, state, package_digest, candidate=None):
         "candidate": candidate,
         "outcome": state["outcome"],
         "check": state["outcome_check"],
-        "jobs": {job["id"]: job["proof"] for job in state["jobs"]},
+        "jobs": {job["id"]: job["proof"] for job in state["jobs"] if not is_remote_job(job)},
         "package": package_digest,
         "files": {OUTCOME_EVIDENCE: read_digest(local_path(project, OUTCOME_EVIDENCE))},
     }
@@ -415,7 +509,7 @@ def write_receipt(receipt, proof, evidence_key):
 
 
 def finish(project, state, package_digest, candidate=None):
-    if not state["complete"]:
+    if not state.get("local_complete", state["complete"]):
         raise ValueError("Close all Fishbone jobs before recording the outcome check")
     verify_evidence(project, OUTCOME_EVIDENCE, state["outcome_check"])
     proof = outcome_proof(project, state, package_digest, candidate)
@@ -423,7 +517,7 @@ def finish(project, state, package_digest, candidate=None):
 
 
 def outcome_receipt(project, state, package_digest, candidate=None):
-    if not state["complete"]:
+    if not state.get("local_complete", state["complete"]):
         raise ValueError("The Fishbone plan has unverified jobs")
     receipt = receipt_path(project, "outcome")
     try:

@@ -1,0 +1,200 @@
+{
+  "PLAN-1": {
+    "run_id": "run_3667006553c6",
+    "request_id": "e3953a2b-f579-401d-96ea-159f0ae5002f",
+    "agent": "claude",
+    "model": "claude-opus-5-5",
+    "isolated": false,
+    "base_sha": null,
+    "state": "ready",
+    "title": "PLAN-1 [atlas:e3953a2b-f579-401d-96ea-159f0ae5002f]",
+    "host": {
+      "runtime": "e7f64f5c-bf88-4f39-b616-0d946c8b884b",
+      "hostname": "<host>"
+    },
+    "board_digest": "d8bde9230bbd4c7a4505cf5333529269acef9ca5b4dfb3b49a19250e57ac6963",
+    "mode": "plan",
+    "report": "qa/PLAN-1.md",
+    "spec_path": ".atlas/PLAN-1.md",
+    "spec_digest": "6c3d43d2910bc07a0c69cb33d9f83731ab29a93cddae3eb83ddb052394b1d756",
+    "exit": 0,
+    "task_id": "task_f425d4f8bb81",
+    "dispatch": "ctx_e46fcf192065",
+    "dispatch_status": "completed",
+    "outcome": "succeeded",
+    "liveness": "live",
+    "assignee": "structworker_88daed1c-cbd1-412a-8cee-0997e21f5253",
+    "worktree_id": "f39e7e8e-8498-4a4d-a7c0-ca32a0c8fda9::~/orca/live-accept-2026-12-05-a",
+    "worktree_path": "~/orca/live-accept-2026-12-05-a"
+  },
+  "FB-01": {
+    "run_id": "run_3667006553c6",
+    "request_id": "a23b3244-681a-46f7-b8e6-2e6ea57889a5",
+    "agent": "antigravity",
+    "model": "gemini-4-hydrogen",
+    "isolated": true,
+    "base_sha": "614311c52803152413f9991f168906b14eb60992",
+    "state": "ready",
+    "title": "FB-01 [atlas:a23b3244-681a-46f7-b8e6-2e6ea57889a5]",
+    "host": {
+      "runtime": "e7f64f5c-bf88-4f39-b616-0d946c8b884b",
+      "hostname": "<host>"
+    },
+    "order_digest": "aa1e2a0c43e0a19967a02314e838afdb50bd7eb3e6f05f2719205fc7596c0616",
+    "launch_retries": 0,
+    "check_failures": 0,
+    "exit": 0,
+    "task_id": "task_02ba00a4b8a9",
+    "dispatch": "ctx_e5a11c6ed8a8",
+    "dispatch_status": "completed",
+    "outcome": "succeeded",
+    "liveness": "live",
+    "assignee": "structworker_f94c3c2b-3685-4281-aefe-a10ded17fd62",
+    "worktree_id": "f39e7e8e-8498-4a4d-a7c0-ca32a0c8fda9::~/orca/workspaces/live-accept-2026-12-05-a/fb-01-a23b3244",
+    "worktree_path": "~/orca/workspaces/live-accept-2026-12-05-a/fb-01-a23b3244",
+    "branch": "<user>/fb-01-a23b3244",
+    "integration": {
+      "state": "closed",
+      "worker_sha": "95093970c2656ab6f1aae32f0deeedb7fd8ccbbf",
+      "merge_commit": "7a3dcc77ed0aadf32f7aa8e91e09e7698c2a8381",
+      "merged_by": "git-merge"
+    }
+  },
+  "FB-02": {
+    "run_id": "run_3667006553c6",
+    "request_id": "de3f67dd-e406-44ae-be16-75fc597e7f1e",
+    "agent": "codex",
+    "model": "gpt-6.2-sol",
+    "isolated": true,
+    "base_sha": "614311c52803152413f9991f168906b14eb60992",
+    "state": "ready",
+    "title": "FB-02 [atlas:de3f67dd-e406-44ae-be16-75fc597e7f1e]",
+    "host": {
+      "runtime": "e7f64f5c-bf88-4f39-b616-0d946c8b884b",
+      "hostname": "<host>"
+    },
+    "order_digest": "f1efc1a1c83d998bdb631f9a2de109419460a38f5ad7fd77a61377712d9bb95f",
+    "launch_retries": 0,
+    "check_failures": 0,
+    "exit": 0,
+    "task_id": "task_c65915afc07c",
+    "dispatch": "ctx_9d432953ea50",
+    "dispatch_status": "completed",
+    "outcome": "succeeded",
+    "liveness": "live",
+    "assignee": "structworker_7fa08aa8-9ca6-4864-a333-ce6491c2eff7",
+    "worktree_id": "f39e7e8e-8498-4a4d-a7c0-ca32a0c8fda9::~/orca/workspaces/live-accept-2026-12-05-a/fb-02-de3f67dd",
+    "worktree_path": "~/orca/workspaces/live-accept-2026-12-05-a/fb-02-de3f67dd",
+    "branch": "<user>/fb-02-de3f67dd",
+    "integration": {
+      "state": "closed",
+      "worker_sha": "e8e9381793100a7075a04a60ff8b824eb76adb7d",
+      "merge_commit": "ce9cb46a7ee34db9aad01d0288be8422fc43043e",
+      "merged_by": "git-merge"
+    }
+  },
+  "FB-03": {
+    "run_id": "run_3667006553c6",
+    "request_id": "21d06827-e06e-4736-b187-87e1ab55602a",
+    "agent": "codex",
+    "model": "gpt-6.2-sol",
+    "isolated": true,
+    "base_sha": "614311c52803152413f9991f168906b14eb60992",
+    "state": "ready",
+    "title": "FB-03 [atlas:21d06827-e06e-4736-b187-87e1ab55602a]",
+    "host": {
+      "runtime": "e7f64f5c-bf88-4f39-b616-0d946c8b884b",
+      "hostname": "<host>"
+    },
+    "order_digest": "b8ec5d0a47b472a8d17613fc04a73444a48ff99bdc64c4088d8455372d1d26c8",
+    "launch_retries": 0,
+    "check_failures": 0,
+    "exit": 0,
+    "task_id": "task_f3fc2a1e32e9",
+    "dispatch": "ctx_2e7ce56e9ca9",
+    "dispatch_status": "completed",
+    "outcome": "succeeded",
+    "liveness": "live",
+    "assignee": "structworker_70d89451-1333-4320-8350-72988a35c1e3",
+    "worktree_id": "f39e7e8e-8498-4a4d-a7c0-ca32a0c8fda9::~/orca/workspaces/live-accept-2026-12-05-a/fb-03-21d06827",
+    "worktree_path": "~/orca/workspaces/live-accept-2026-12-05-a/fb-03-21d06827",
+    "branch": "<user>/fb-03-21d06827",
+    "integration": {
+      "state": "closed",
+      "worker_sha": "0bf8e8e0216d2ca829bec926fe65ccf0af93c2e2",
+      "merge_commit": "025549c6b944d7ce17067b717e4d01926ed4e538",
+      "merged_by": "git-merge"
+    }
+  },
+  "FB-04": {
+    "run_id": "run_3667006553c6",
+    "request_id": "7d957a84-53cb-4cd6-88ff-c453372e5cf6",
+    "agent": "codex",
+    "model": "gpt-6.2-sol",
+    "isolated": false,
+    "base_sha": null,
+    "state": "ready",
+    "title": "FB-04 [atlas:7d957a84-53cb-4cd6-88ff-c453372e5cf6]",
+    "host": {
+      "runtime": "e7f64f5c-bf88-4f39-b616-0d946c8b884b",
+      "hostname": "<host>"
+    },
+    "order_digest": "47fb8f33b0f961a57b5062a4107bcc6c18d4e4604959570ed11fecfc0579c4a7",
+    "launch_retries": 0,
+    "check_failures": 0,
+    "exit": 0,
+    "task_id": "task_223c2ce2182f",
+    "dispatch": "ctx_da881154a0b8",
+    "dispatch_status": "completed",
+    "outcome": "succeeded",
+    "liveness": "live",
+    "assignee": "structworker_6cf0547a-00ed-4692-9403-6075243d111e",
+    "worktree_id": "f39e7e8e-8498-4a4d-a7c0-ca32a0c8fda9::~/orca/live-accept-2026-12-05-a",
+    "worktree_path": "~/orca/live-accept-2026-12-05-a",
+    "integration": {
+      "state": "closed"
+    }
+  },
+  "REVIEW-1": {
+    "run_id": "run_3667006553c6",
+    "request_id": "f5ddecd3-68e1-432c-a970-323b2674d163",
+    "agent": "claude",
+    "model": "claude-opus-5-5",
+    "isolated": false,
+    "base_sha": null,
+    "state": "ready",
+    "title": "REVIEW-1 [atlas:f5ddecd3-68e1-432c-a970-323b2674d163]",
+    "host": {
+      "runtime": "e7f64f5c-bf88-4f39-b616-0d946c8b884b",
+      "hostname": "<host>"
+    },
+    "candidate": "5301df4f8eabb04933828ce9be541a7464e9b56c",
+    "outcome_receipt": "b5856b297c565a6aa87f8133de38da300e22d66ab004467bdac42bfc83f0ab40",
+    "round": 1,
+    "report": "qa/attempts/87ea47084aca4842b9cf1318e53383b0/REVIEW-round-1.md",
+    "spec_path": ".atlas/REVIEW-1.md",
+    "spec_digest": "716226c6777e25bbca74167b2c68a2b6ee948001a001b0b08f4b96a30d761690",
+    "required_checks": [
+      "CHK-01",
+      "CHK-02",
+      "CHK-03"
+    ],
+    "checks": {
+      "CHK-01": "Browser: open src/index.html, upload samples/sample.csv, see 10 rows rendered [paths: src/index.html, src/parser.js, samples/sample.csv]",
+      "CHK-02": "node test/parser.test.js passes [paths: src/parser.js, test/parser.test.js, samples/sample.csv]",
+      "CHK-03": "node test/index.e2e.js passes [paths: src/index.html, src/parser.js, test/index.e2e.js]"
+    },
+    "exit": 0,
+    "task_id": "task_d3e84875eed4",
+    "dispatch": "ctx_589d9dc86e46",
+    "dispatch_status": "completed",
+    "outcome": "succeeded",
+    "liveness": "exited",
+    "assignee": "structworker_455a4008-7629-426a-a500-d039b35b86d5",
+    "worktree_id": "f39e7e8e-8498-4a4d-a7c0-ca32a0c8fda9::~/orca/live-accept-2026-12-05-a",
+    "worktree_path": "~/orca/live-accept-2026-12-05-a",
+    "completion_message": "msg_eeb608744160",
+    "report_digest": "71e8671b6366b11d1a2b89558c23492903ebeced4216b315794edaf3c456454f",
+    "verdict": "APPROVED"
+  }
+}

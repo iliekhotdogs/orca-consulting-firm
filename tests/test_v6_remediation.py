@@ -113,7 +113,7 @@ elif verb == "worker-list":
 elif verb == "inbox":
     review = tasks["task_review-1"]
     report = next(line for line in review["spec"].splitlines() if "Write only " in line)
-    report = report.split("Write only ", 1)[1].split(" and include", 1)[0]
+    report = report.split("Write only ", 1)[1].split(", starting", 1)[0]
     respond(messages=[dict(id="msg-review", type="worker_done", run_id=review["run_id"],
                            from_handle="reviewer", payload=json.dumps(dict(
                                dispatchId=review["dispatch_id"], taskId=review["id"], outcome="succeeded",
@@ -183,7 +183,7 @@ class TestV6Remediation(unittest.TestCase):
         self.project = self.repo / "projects" / "2026-12-05-remed"
         (self.project / "orders").mkdir(parents=True)
         (self.project / "BRIEF.md").write_text(
-            "# Brief\n\n## 3. Definition of Done\n- [ ] `AC-01:` build\n",
+            "# Brief\n\n- **Active Route:** `Focused`\n\n## 3. Definition of Done\n- [ ] `AC-01:` build\n",
             encoding="utf-8",
         )
         self.log = self.root / "orca.log"
@@ -202,7 +202,7 @@ class TestV6Remediation(unittest.TestCase):
     def _setup_board(self, board, extra_ac=False):
         if extra_ac:
             (self.project / "BRIEF.md").write_text(
-                "# Brief\n\n## 3. Definition of Done\n- [ ] `AC-01:` build\n- [ ] `AC-02:` gate\n",
+                "# Brief\n\n- **Active Route:** `Focused`\n\n## 3. Definition of Done\n- [ ] `AC-01:` build\n- [ ] `AC-02:` gate\n",
                 encoding="utf-8",
             )
         (self.project / "FISHBONE.json").write_text(json.dumps(board), encoding="utf-8")
@@ -415,9 +415,10 @@ class TestV6Remediation(unittest.TestCase):
         res = self.atlas("resume", str(self.project), "--json")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         d = json.loads(res.stdout)
-        # Stock models.yaml has no claude tier -> Gauge must NOT start same-vendor!
-        self.assertEqual(d["wave"]["results"], [])
-        self.assertIn("no independent reviewer vendor", dict(d["wave"]["skipped"])["FB-03"])
+        # Authors are openai + google; models.json now maps claude, so the third vendor reviews (P3-R1).
+        gauge, = d["wave"]["results"]
+        self.assertEqual((gauge["job"], gauge["agent"]), ("FB-03", "claude"))
+        self.assertEqual(gauge["model"], "claude-opus-5-5")
 
     def test_candidate_bound_approval_and_attempt_bound_receipt(self):
         """§5: Ordinary approval binds to exact HEAD + clean tree; Fishbone receipt binds to dispatch attempt."""
@@ -445,7 +446,8 @@ class TestV6Remediation(unittest.TestCase):
         self.assertEqual(shown["jobs"][0]["status"], "STALE")
         ledger.write_bytes(closed_ledger)
 
-        (self.project / "orders/REVIEW-1.md").write_text("Independent review of the note.")
+        (self.project / "orders/REVIEW-1.md").write_text(
+            "Independent review of the note.\n\n## Required checks\n- CHK-01: The note reads correctly\n")
         self.assertNotEqual(self.atlas("review", str(self.project)).returncode, 0)
         (self.project / "FINAL_DELIVERABLE").mkdir()
         (self.project / "FINAL_DELIVERABLE/n.md").write_text("Delivered note")
@@ -460,9 +462,10 @@ class TestV6Remediation(unittest.TestCase):
         head = _git(self.repo, "rev-parse", "HEAD")
         qa = self.project / "qa"
         qa.mkdir()
-        text = f"# QA Review\n- **Round:** `1 of 2`\n- **Candidate:** `{head}`\n- **Verdict:** `APPROVED`\n"
+        text = (f"# QA Review\n- **Round:** `1 of 2`\n- **Candidate:** `{head}`\n- **Verdict:** `APPROVED`\n"
+                "\n## Checks\n- CHK-01: PASS — read FINAL_DELIVERABLE/n.md\n")
         stray = qa / "REVIEW-round-1.md"
-        stray.write_text(text)
+        stray.write_text(text, encoding="utf-8")
         self.assertEqual(json.loads(self.atlas("approval", str(self.project), "--json").stdout)["code"], "NO_REVIEW")
         stray.unlink()
         finish = self.atlas("fishbone", "finish", str(self.project))
@@ -475,7 +478,7 @@ class TestV6Remediation(unittest.TestCase):
         self.assertEqual(review["agent"], "codex")
         report = self.project / review["report"]
         report.parent.mkdir(parents=True)
-        report.write_text(text)
+        report.write_text(text, encoding="utf-8")
         self.assertNotEqual(self.atlas("approval", str(self.project)).returncode, 0)
         self.env["FAKE_JOB_STATUS"] = json.dumps({"FB-01": "completed", "REVIEW-1": "completed"})
         self.env["FAKE_REVIEW_MODEL"] = "gemini-test"

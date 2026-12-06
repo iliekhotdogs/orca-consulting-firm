@@ -120,3 +120,9 @@ def append_jsonl(path: Path, record: dict) -> None:
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())
+
+
+def fault(point: str) -> None:
+    """Test-only crash point: exits 137 when ATLAS_TEST=1 and ATLAS_FAULT_AT names this point."""
+    if os.environ.get("ATLAS_TEST") == "1" and os.environ.get("ATLAS_FAULT_AT") == point:
+        os._exit(137)

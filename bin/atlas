@@ -25,10 +25,12 @@ import atlas_fishbone as fishbone
 import atlas_forge_merge as forge_merge
 import atlas_metrics as metrics
 import atlas_wave as wave
-from atlas_io import atomic_write_json, atomic_write_text, file_lock, locked_update_json
+import atlas_watch
+from atlas_io import atomic_write_json, atomic_write_text, fault, file_lock, locked_update_json
 from uuid import uuid4
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
+ATLAS_BIN = Path(__file__).resolve()
 
 
 class MissingBinaryError(RuntimeError):
@@ -180,8 +182,18 @@ def _check_skill_parity() -> Tuple[str, List[str]]:
     skill_dir = Path(env_dir) if env_dir else (Path.home() / ".agents" / "skills" / "atlas")
     if not skill_dir.exists():
         return "NOT_INSTALLED", []
+    sys.path.insert(0, str(KIT_ROOT))
+    from install import render_skill  # one renderer for installer and doctor (P3-R6)
+
     drifted: List[str] = []
-    for rel in ("RULES.md", "models.json", "atlas.json", "bots/INDEX.md", "VERSION"):
+    installed_skill = skill_dir / "SKILL.md"
+    if not installed_skill.is_file():
+        drifted.append("SKILL.md (missing)")
+    elif installed_skill.read_text(encoding="utf-8") != render_skill(skill_dir):
+        drifted.append("SKILL.md (diverged)")
+    assets = [path.relative_to(KIT_ROOT).as_posix() for folder in ("bots", "templates")
+              for path in sorted((KIT_ROOT / folder).rglob("*")) if path.is_file()]
+    for rel in ("RULES.md", "models.json", "atlas.json", "VERSION", *assets):
         src = KIT_ROOT / rel
         dst = skill_dir / rel
         if not src.is_file():
@@ -771,6 +783,10 @@ def cmd_fishbone(args) -> int:
                     print(f"  - {err}")
             for warn in res.get("warnings") or []:
                 print(f"  WARNING: {warn}")
+            review = res.get("plan_review")
+            if review:
+                reasons = ", ".join(review["reasons"]) or "none"
+                print(f"PLAN REVIEW: {'required' if review['required'] else 'not required'} ({reasons})")
         return 0 if res["valid"] else 2
 
     state = fishbone_summary(project_dir)
@@ -849,20 +865,20 @@ def parse_review_report(rev_path: Path) -> dict:
 
     # F-1: Exact token match against VALID_VERDICTS; anything else is UNKNOWN (blocks approval).
     verdict = "UNKNOWN"
-    m_verdict = re.search(r"-\s*\*\*Verdict:\*\*\s*`?([^`\n]+?)`?\s*$", txt, re.MULTILINE)
+    m_verdict = re.search(r"-\s*(?:\*\*)?Verdict:(?:\*\*)?\s*`?([^`\n]+?)`?\s*$", txt, re.MULTILINE)
     if m_verdict:
         raw_v = m_verdict.group(1).strip().upper()
         verdict = raw_v if raw_v in VALID_VERDICTS else "UNKNOWN"
 
     # Extract Round cap (e.g., `Round: 4 of 4` or `5 of 4`)
     round_cap = None
-    m_cap = re.search(r"-\s*\*\*Round:\*\*\s*`?(\d+)\s+of\s+(\d+)", txt, re.IGNORECASE)
+    m_cap = re.search(r"-\s*(?:\*\*)?Round:(?:\*\*)?\s*`?(\d+)\s+of\s+(\d+)", txt, re.IGNORECASE)
     if m_cap:
         round_cap = int(m_cap.group(2))
 
     # Extract explicit Candidate commit SHA if present (§5)
     candidate_commit = None
-    m_cand = re.search(r"-\s*\*\*Candidate:\*\*\s*`?([0-9a-fA-F]{40})`?\s*$", txt, re.MULTILINE)
+    m_cand = re.search(r"-\s*(?:\*\*)?Candidate:(?:\*\*)?\s*`?([0-9a-fA-F]{40})`?\s*$", txt, re.MULTILINE)
     if m_cand:
         candidate_commit = m_cand.group(1).lower()
 
@@ -1001,9 +1017,10 @@ def verify_approval(
     plan = None
     if target_package == "FINAL_DELIVERABLE" and fishbone.enabled(project_dir):
         plan = fishbone_summary(project_dir)
-        if not plan["complete"]:
+        if not plan.get("local_complete", plan["complete"]):
             pending = ", ".join(
-                f"{job['id']} ({job['status']})" for job in plan.get("jobs", []) if job["status"] != "VERIFIED"
+                f"{job['id']} ({job['status']})" for job in plan.get("jobs", [])
+                if job["status"] != "VERIFIED" and not fishbone.is_remote_job(job)
             )
             detail = plan.get("error") or pending
             return 2, {"valid": False, "code": "FISHBONE_INCOMPLETE", "message": detail}
@@ -1186,31 +1203,127 @@ def review_outcome(project, state, candidate):
     return fishbone.outcome_receipt(project, state, compute_manifest_digest(manifest), candidate)
 
 
-def review_authors(state, entries):
+def review_authors(state, entries, project=None):
     profiles = bots.load_all_bots(KIT_ROOT, include_optional=True)
+    planned = ((fishbone.vendor_plan(project) or {}).get("authors") or {}) if project else {}
     authors = set()
     for job in state["jobs"]:
         role = job["owner"].strip().lower()
         if role == "gauge":
             continue
         attempt = entries.get(job["id"]) or {}
-        authors.add(wave.model_vendor(attempt.get("agent") or job.get("agent") or profiles[role]["agent"],
+        authors.add(wave.model_vendor(attempt.get("agent") or job.get("agent") or planned.get(role)
+                                      or profiles[role]["agent"],
                                       attempt.get("model")))
     return authors
 
 
+CHK_LINE = re.compile(r"^- (CHK-\d{2}):\s*(.+?)\s*$", re.M)
+CHK_RESULT = re.compile(r"^- (CHK-\d{2}):\s*(PASS|FAIL)\s*(?:—|--|-)\s*(.*?)\s*$", re.M)
+CHK_PATHS = re.compile(r"\[paths:\s*([^\]]+)\]")
+# shortcut: keyword match on AC text and file suffixes; upgrade to an explicit AC flag if it misfires.
+USER_FACING_AC = re.compile(r"\b(page|screen|browser|click|button|form|ui|user[- ]facing)\b", re.I)
+UI_PATH = re.compile(r"(\.(html?|css|scss|jsx|tsx|vue|svelte)$)|(^|/)(ui|web|pages|components)/", re.I)
+
+
+def _section(text, heading):
+    match = re.search(rf"^## {re.escape(heading)}\s*$(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return match.group(1) if match else ""
+
+
+def required_checks(order_text):
+    return dict(CHK_LINE.findall(_section(order_text, "Required checks")))
+
+
+def brief_acs(project):
+    return re.findall(r"^- \[[ xX]\] `?(AC-\d+):`?\s*(.*)$", (project / "BRIEF.md").read_text(encoding="utf-8"), re.M)
+
+
+def check_review_order(project, order_text):
+    """P3-R3: a final review order names its required checks, with a Browser check for user-facing work."""
+    checks = required_checks(order_text)
+    if not checks:
+        raise ValueError("INCOMPLETE_REVIEW_ORDER: the review order needs a '## Required checks' list of "
+                         "'- CHK-NN: <description>' lines")
+    browser = re.search(r"^Browser:\s*required\s*$", order_text, re.M | re.I) or any(
+        USER_FACING_AC.search(text) for _ac, text in brief_acs(project))
+    if browser and not any(desc.startswith("Browser:") for desc in checks.values()):
+        raise ValueError("INCOMPLETE_REVIEW_ORDER: user-facing work needs a required check starting with 'Browser:'")
+    return checks
+
+
+def round_two_scope(project, first, candidate):
+    """P3-R5: only changed paths and the checks whose inputs changed (plus Browser checks on UI changes)."""
+    repo = wave.repo_root(project)
+    changed = [p for p in wave.git(repo, "diff", "--name-only", f"{first['candidate']}..{candidate}").splitlines() if p]
+    ui = any(UI_PATH.search(path) for path in changed)
+    checks = {}
+    for ident, desc in (first.get("checks") or {}).items():
+        paths = CHK_PATHS.search(desc)
+        inputs = [x.strip() for x in paths.group(1).split(",")] if paths else None
+        if (inputs is None or any(c == i or c.startswith(i.rstrip("/") + "/") for c in changed for i in inputs)
+                or ui and desc.startswith("Browser:")):
+            checks[ident] = desc
+    return changed, checks
+
+
+def lean_context(project, candidate, state, changed=None):
+    """P3-R7: what the reviewer needs, by path. No transcripts and no inline diffs."""
+    lines = ["## Context", f"- Candidate: {candidate}", f"- Outcome evidence: {fishbone.OUTCOME_EVIDENCE}"]
+    lines += [f"- {ac}: {text}" for ac, text in brief_acs(project)]
+    lines += [f"- {job['id']} evidence: {fishbone.evidence_path(job['id'])}" for job in state["jobs"]
+              if job["status"] == "VERIFIED"]
+    if changed is not None:
+        lines += ["", "## Changed paths", *[f"- {path}" for path in changed]]
+    return "\n".join(lines)
+
+
+def review_evidence_problem(text, required):
+    """P3-R3: return (code, message) when a report is incomplete or contradicts itself, else None."""
+    if len(re.findall(r"^\s*-\s*\*\*Candidate:\*\*", text, re.M)) != 1 or not re.search(
+            r"^\s*-\s*\*\*Candidate:\*\*\s*`?[0-9a-fA-F]{40}`?\s*$", text, re.M):
+        return "INCOMPLETE_REVIEW", "The report needs exactly one Candidate line with a 40-hex commit"
+    verdict_lines = re.findall(r"^\s*-\s*\*\*Verdict:\*\*(.*)$", text, re.M)
+    tokens = [t for line in verdict_lines for t in re.findall(r"[A-Z_]+", line.upper()) if t in VALID_VERDICTS]
+    if len(verdict_lines) != 1 or len(tokens) != 1:
+        return "INCOMPLETE_REVIEW", "The report needs exactly one verdict"
+    if required is None:
+        return None
+    results = {}
+    for ident, status, evidence in CHK_RESULT.findall(_section(text, "Checks")):
+        results.setdefault(ident, []).append((status, evidence))
+    for ident in required:
+        rows = results.get(ident) or []
+        if len(rows) != 1 or not rows[0][1]:
+            return "INCOMPLETE_REVIEW", f"The report needs one {ident} line with an observed result or evidence path"
+    if tokens[0] == "APPROVED" and any(status == "FAIL" for rows in results.values() for status, _ in rows):
+        return "CONTRADICTORY_REVIEW", "APPROVED with a failing check"
+    return None
+
+
 def cmd_review(args):
     project = Path(args.project_dir).resolve()
+    halted = _halted(project, False, launching=True)
+    if halted is not None:
+        return halted
     orca = resolve_orca_bin()
     key = f"REVIEW-{args.round}"
 
+    if args.round == 3:
+        print("REVIEW BLOCKED: escalate: two rounds used. Report ESCALATE_CIRCUIT_BREAKER with both reports.",
+              file=sys.stderr)
+        return 2
+    gate = {}
+
     def plan(entries):
         state = fishbone.inspect(project)
-        authors = review_authors(state, entries)
+        authors = review_authors(state, entries, project)
         gauge = bots.load_all_bots(KIT_ROOT)["gauge"]
-        agent, model = wave._select_reviewer(gauge, bots.load_models(KIT_ROOT), authors)
+        reserved = (fishbone.vendor_plan(project) or {}).get("reviewer")
+        agent, model = wave._select_reviewer(gauge, bots.load_models(KIT_ROOT), authors, reserved)
         if not agent:
-            raise ValueError(f"No independent reviewer for {', '.join(sorted(authors))}")
+            gate["authors"] = authors
+            raise ValueError(f"No independent reviewer for {', '.join(sorted(authors))}; owner gate created")
         if args.preflight:
             return agent, model
         candidate = review_candidate(project)
@@ -1224,13 +1337,28 @@ def cmd_review(args):
         previous = entries.get("REVIEW-1") or {}
         if args.round == 2 and (previous.get("verdict") != "CHANGES_REQUIRED" or previous["candidate"] == candidate):
             raise ValueError("Round 2 requires recorded changes requested in round 1 and a revised candidate")
-        order = (project / "orders" / f"{key}.md").read_text(encoding="utf-8")
+        if args.round == 1:
+            checks = check_review_order(project, (project / "orders" / f"{key}.md").read_text(encoding="utf-8"))
+            order = (project / "orders" / f"{key}.md").read_text(encoding="utf-8")
+            order = f"{lean_context(project, candidate, state)}\n\n{order}"
+        else:
+            changed, checks = round_two_scope(project, previous, candidate)
+            notes = project / "orders" / f"{key}.md"
+            order = "\n\n".join(filter(None, [
+                lean_context(project, candidate, state, changed),
+                "## Required checks\n" + "\n".join(f"- {i}: {d}" for i, d in checks.items()),
+                "Rerun only these checks; reuse the round 1 evidence for the rest.",
+                notes.read_text(encoding="utf-8") if notes.is_file() else ""]))
         attempt_dir = f"qa/attempts/{uuid4().hex}"
         report = f"{attempt_dir}/REVIEW-round-{args.round}.md"
         spec = f".atlas/{key}.md"
         compiled = (f"Final review, round {args.round} of 2. Review local commit {candidate} in place. "
-                    f"Use the recorded outcome evidence. Write only {project / report} and include "
-                    f"Candidate and Verdict fields. Include this absolute report path as reportPath in worker_done. "
+                    f"Use the recorded outcome evidence. Write only {project / report}, starting with exactly "
+                    f"these lines: '- **Round:** `{args.round} of 2`', '- **Candidate:** `{candidate}`', and "
+                    f"'- **Verdict:** `APPROVED`' (or `CHANGES_REQUIRED` or `ESCALATE_CIRCUIT_BREAKER`; any "
+                    f"other verdict blocks approval). Then add a '## Checks' line per required check "
+                    f"('- CHK-NN: PASS|FAIL — <observed result or evidence path>'). "
+                    f"Include this absolute report path as reportPath in worker_done. "
                     f"The path in this dispatch overrides other report paths.\n\n{order}")
         atomic_write_text(project / spec, compiled)
         return [{
@@ -1239,6 +1367,7 @@ def cmd_review(args):
             "review_binding": {
                 "candidate": candidate, "outcome_receipt": outcome, "round": args.round, "report": report,
                 "spec_path": spec, "spec_digest": hashlib.sha256(compiled.strip().encode("utf-8")).hexdigest(),
+                "required_checks": sorted(checks), "checks": checks,
             },
         }], []
 
@@ -1248,11 +1377,235 @@ def cmd_review(args):
             print(f"Independent reviewer available: {agent}{' / ' + model if model else ''}")
             return 0
         result = wave.run_wave(project, KIT_ROOT, orca, review=plan)
+        launched = wave.read_ledger(project / wave.LEDGER).get(key) or {}
+        if launched.get("state") == "not_started":
+            # P3-R2: the reserved reviewer could not launch. Gate once; never fall back to an author vendor.
+            gate["authors"] = review_authors(fishbone.inspect(project), wave.read_ledger(project / wave.LEDGER), project)
+            gate["failed"] = launched.get("agent")
     except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"REVIEW BLOCKED: {error}", file=sys.stderr)
+        if not gate or args.preflight:
+            print(f"REVIEW BLOCKED: {error}", file=sys.stderr)
+            return 2
+        result = None
+    if gate:
+        try:
+            opened = _reviewer_gate(project, orca, gate["authors"], gate.get("failed"))
+        except (OSError, ValueError) as error:
+            print(f"REVIEW BLOCKED: reviewer gate failed: {error}", file=sys.stderr)
+            return 2
+        print(f"REVIEW BLOCKED: owner gate {opened.get('gate_id')}: {opened['question']}", file=sys.stderr)
         return 2
     print(json.dumps(result, indent=2))
+    _spawn_watch(project, args)
     return 1 if result["blockers"] else 0
+
+
+def _reviewer_gate(project, orca, authors, failed=None):
+    installed = wave.installed_agents(orca)
+    seen = ", ".join(sorted(installed)) if installed is not None else "unknown (discovery failed)"
+    reason = f"the reserved reviewer {failed} did not launch" if failed else "no independent reviewer vendor"
+    question = (f"Atlas needs a final reviewer for {project.name}: {reason}; installed agents: {seen}; "
+                f"author vendors: {', '.join(sorted(authors))}.")
+    gauge = bots.load_all_bots(KIT_ROOT)["gauge"].get("agent") or "antigravity"
+    return wave.ensure_reviewer_gate(project, orca, question, wave.AGENT_VENDORS.get(gauge, gauge))
+
+
+def cmd_plan_vendors(args) -> int:
+    project = Path(args.project_dir).resolve()
+    orca = resolve_orca_bin()
+    try:
+        board_path = project / fishbone.BOARD
+        board = json.loads(board_path.read_text(encoding="utf-8"))
+        if args.resolve:
+            def resolve(run):
+                if not (run.get("reviewer_gate") or {}).get("gate_id"):
+                    raise ValueError("No reviewer gate is open")
+                run["reviewer_gate"]["resolution"] = args.resolve
+            gate = wave.update_run(project, resolve)["reviewer_gate"]
+            if args.resolve == "accept":
+                gauge = bots.load_all_bots(KIT_ROOT)["gauge"]
+                agent = gauge.get("agent") or "antigravity"
+                model = bots.resolve_model(bots.load_models(KIT_ROOT), gauge.get("model") or "review-xvendor", agent)
+                board.setdefault("vendors", {})["reviewer"] = {"agent": agent, "model": model,
+                                                               "vendor": wave.AGENT_VENDORS.get(agent),
+                                                               "accepted_same_vendor": True}
+                atomic_write_text(board_path, json.dumps(board, indent=2) + "\n")
+            print(json.dumps(gate, indent=2) if args.json else f"Reviewer gate resolved: {args.resolve}")
+            return 0
+        plan = wave.plan_vendors(KIT_ROOT, wave.installed_agents(orca))
+        board["vendors"] = plan
+        atomic_write_text(board_path, json.dumps(board, indent=2) + "\n")
+        if plan["reviewer"] is None:
+            authors = {wave.AGENT_VENDORS.get(a, a) for a in plan["authors"].values()}
+            gate = _reviewer_gate(project, orca, authors)
+            plan["gate"] = gate.get("gate_id")
+    except (OSError, ValueError) as error:
+        print(f"PLAN VENDORS BLOCKED: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(plan, indent=2))
+    else:
+        reviewer = plan["reviewer"]
+        print(f"Reviewer: {reviewer['agent']} ({reviewer['vendor']})" if reviewer else
+              f"No independent reviewer: owner gate {plan.get('gate')}")
+        print("Authors: " + ", ".join(f"{role}={agent}" for role, agent in plan["authors"].items()))
+    return 0 if plan["reviewer"] else 1
+
+
+def _gauge_pick(project):
+    """Plan/diagnose reviewer: the reserved reviewer when planned, else the Gauge profile default (R-05)."""
+    reserved = (fishbone.vendor_plan(project) or {}).get("reviewer")
+    if reserved and reserved.get("agent"):
+        return reserved["agent"], reserved.get("model")
+    gauge = bots.load_all_bots(KIT_ROOT)["gauge"]
+    agent = gauge.get("agent") or "antigravity"
+    model = bots.resolve_model(bots.load_models(KIT_ROOT), gauge.get("model") or "balanced", agent) \
+        if agent in {"antigravity", "claude"} else None
+    return agent, model
+
+
+def _launch_reviewer(project, key, order_rel, report_rel, mode, binding):
+    """Launch or recover one plan/diagnose Gauge through the wave ledger (intent before launch)."""
+    orca = resolve_orca_bin()
+    repo = wave.repo_root(project)
+
+    def plan(entries):
+        if key in entries:
+            observed = wave.recover_dispatch(orca, project, key, entries[key])
+            entries[key].update(observed)
+            # run_wave holds the ledger lock while calling plan(); persist the recovered identity now.
+            atomic_write_text(project / wave.LEDGER, json.dumps(entries, indent=2) + "\n")
+            return [], [(key, f"{observed['dispatch']} {observed['dispatch_status']}; read {entries[key]['report']}")]
+        order = (project / order_rel).read_text(encoding="utf-8")
+        spec = f".atlas/{key}.md"
+        compiled = (f"Gauge {mode} mode. Write only {project / report_rel}. Include this absolute report path "
+                    f"as reportPath in worker_done. The path in this dispatch overrides other report paths.\n\n{order}")
+        atomic_write_text(project / spec, compiled)
+        agent, model = _gauge_pick(project)
+        return [{
+            "job": key, "role": "gauge", "agent": agent, "model": model,
+            "worktree": ["--worktree", f"path:{repo}"],
+            "review_binding": {**binding, "mode": mode, "report": report_rel, "spec_path": spec,
+                               "spec_digest": hashlib.sha256(compiled.strip().encode("utf-8")).hexdigest()},
+        }], []
+
+    return wave.run_wave(project, KIT_ROOT, orca, review=plan)
+
+
+def cmd_plan_review(args) -> int:
+    project = Path(args.project_dir).resolve()
+    halted = _halted(project, False, launching=True)
+    if halted is not None:
+        return halted
+    try:
+        digest = hashlib.sha256((project / fishbone.BOARD).read_bytes()).hexdigest()
+        entries = wave.read_ledger(project / wave.LEDGER)
+        plans = {k: e for k, e in entries.items() if k.startswith("PLAN-")}
+        key = next((k for k, e in plans.items() if e.get("board_digest") == digest), None)
+        if key is None:
+            key = f"PLAN-{1 + max([int(k.split('-', 1)[1]) for k in plans] or [0])}"
+        result = _launch_reviewer(project, key, "orders/PLAN.md", f"qa/{key}.md", "plan", {"board_digest": digest})
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"PLAN REVIEW BLOCKED: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2))
+    _spawn_watch(project, args)
+    return 1 if result["blockers"] and not result["results"] and not result["skipped"] else 0
+
+
+def cmd_diagnose(args) -> int:
+    project = Path(args.project_dir).resolve()
+    halted = _halted(project, False, launching=True)
+    if halted is not None:
+        return halted
+    key = f"DIAGNOSE-{args.job}"
+    try:
+        result = _launch_reviewer(project, key, f"orders/{key}.md", f"qa/{key}.md", "diagnose", {"diagnoses": args.job})
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"DIAGNOSE BLOCKED: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2))
+    _spawn_watch(project, args)
+    return 1 if result["blockers"] and not result["results"] and not result["skipped"] else 0
+
+
+def cmd_watch(args) -> int:
+    project = Path(args.project_dir).resolve()
+    halted = _halted(project, True)
+    if halted is not None:
+        return halted
+    return atlas_watch.main(project, KIT_ROOT, resolve_orca_bin(), verify_handoff_file)
+
+
+def cmd_cancel(args) -> int:
+    project = Path(args.project_dir).resolve()
+    try:
+        result = wave.cancel_run(project, resolve_orca_bin(), args.reason)
+    except (OSError, ValueError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for row in result["stopped"]:
+            print(f"stopped  {row['job']} {row['dispatch']}")
+        for job, why in result["skipped"]:
+            print(f"skip  {job}: {why}")
+        print("Run canceled. No new work will start.")
+    return 0
+
+
+def _review_key(entries):
+    return next((key for key in ("REVIEW-2", "REVIEW-1") if key in entries), None)
+
+
+def cmd_deliver(args) -> int:
+    project = Path(args.project_dir).resolve()
+
+    def emit(payload, code):
+        print(json.dumps(payload, indent=2) if args.json else
+              (f"DELIVERED: candidate {payload.get('candidate')}" if code == 0 else f"NOT DELIVERED: {payload['message']}"))
+        return code
+
+    try:
+        run = wave.read_run(project)
+        candidate = review_candidate(project)
+        if run.get("delivery"):
+            if run["delivery"]["candidate"] == candidate:
+                return emit({"status": "delivered", **run["delivery"]}, 0)
+            return emit({"status": "error", "message": f"already delivered {run['delivery']['candidate']}"}, 2)
+        if run.get("cancel"):
+            return emit({"status": "error", "message": "run canceled"}, 2)
+        state = fishbone.inspect(project)
+        outcome = review_outcome(project, state, candidate)
+        approval = None
+        skipped = (run.get("reviewer_gate") or {}).get("resolution") == "skip"
+        if not skipped and (not args.no_review or fishbone.brief_route(project) == "Big"):
+            code, verdict = verify_candidate_approval(project)
+            if code != 0:
+                return emit({"status": "error", "message": verdict.get("message", "approval required")}, 2)
+            entries = wave.read_ledger(project / wave.LEDGER)
+            key = _review_key(entries)
+            approval = {"key": key, "dispatch": verdict["dispatch"], "report_digest": entries[key].get("report_digest")}
+        entries = wave.read_ledger(project / wave.LEDGER) if (project / wave.LEDGER).exists() else {}
+        deferred = sorted(job for job, entry in entries.items()
+                          if entry.get("isolated") and entry.get("worktree_path")
+                          and not (entry.get("integration") or {}).get("cleaned_up"))
+        pending_remote = sorted(row["id"] for row in state["jobs"]
+                                if fishbone.is_remote_job(row) and row["status"] != "VERIFIED")
+        fault("before_delivery_receipt")
+        record = {"candidate": candidate, "outcome_receipt": outcome, "approval": approval,
+                  "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+
+        def save(current):
+            current.setdefault("delivery", record)
+
+        saved = wave.update_run(project, save)["delivery"]
+        if saved["candidate"] != candidate:
+            return emit({"status": "error", "message": f"already delivered {saved['candidate']}"}, 2)
+        return emit({"status": "delivered", **saved, "cleanup_deferred": deferred, "pending_remote": pending_remote}, 0)
+    except (KeyError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        return emit({"status": "error", "message": str(error)}, 2)
 
 
 def verify_candidate_approval(project_dir: Path) -> Tuple[int, dict]:
@@ -1275,12 +1628,16 @@ def verify_candidate_approval(project_dir: Path) -> Tuple[int, dict]:
         if native["dispatch_status"] != "completed" or native["outcome"] != "succeeded":
             raise ValueError("The bound reviewer has not completed successfully")
         vendor = wave.model_vendor(entry["agent"], native.get("model") or entry.get("model"))
-        if vendor in review_authors(state, entries) or vendor == "unknown":
+        accepted = ((fishbone.vendor_plan(project_dir) or {}).get("reviewer") or {}).get("accepted_same_vendor")
+        if vendor == "unknown" or vendor in review_authors(state, entries, project_dir) and not accepted:
             raise ValueError("Reviewer is not independent of the recorded authors")
         report = fishbone.local_path(project_dir, entry["report"])
         completion_message = entry.get("completion_message")
-        if not completion_message:
-            inbox = wave.read_orca(resolve_orca_bin(), "inbox", "--run", native["run_id"], "--limit", "100")
+        # P3-R4: inbox has no cursor, so widen the window until the completion shows up.
+        for limit in (100, 200, 400, 800, 1600):
+            if completion_message:
+                break
+            inbox = wave.read_orca(resolve_orca_bin(), "inbox", "--run", native["run_id"], "--limit", str(limit))
             for message in inbox.get("messages", []):
                 if (message.get("type") != "worker_done" or message.get("run_id") != native["run_id"]
                         or not native.get("assignee") or message.get("from_handle") != native["assignee"]):
@@ -1290,8 +1647,10 @@ def verify_candidate_approval(project_dir: Path) -> Tuple[int, dict]:
                     payload.get("reportPath")) == (native["dispatch"], native["task_id"], "succeeded", str(report)):
                     completion_message = message.get("id")
                     break
-            if not completion_message:
-                raise ValueError("The bound reviewer completion receipt must identify its report path")
+            if len(inbox.get("messages", [])) < limit:
+                break
+        if not completion_message:
+            raise ValueError("review completion not found in the last 1600 run messages")
         digest = fishbone.read_digest(report)
         if entry.get("report_digest") and (entry["report_digest"] != digest or entry["dispatch"] != native["dispatch"]):
             raise ValueError("The collected review report or dispatch changed")
@@ -1300,6 +1659,10 @@ def verify_candidate_approval(project_dir: Path) -> Tuple[int, dict]:
             raise ValueError("The review report names a different candidate or round")
         if fishbone.read_digest(report) != digest:
             raise ValueError("The review report changed during collection")
+        problem = review_evidence_problem(report.read_text(encoding="utf-8", errors="replace"),
+                                          entry.get("required_checks"))
+        if problem:
+            return 2, {"valid": False, "code": problem[0], "message": problem[1], "review": str(report)}
         verdict = parsed["verdict"]
         if verdict in VALID_VERDICTS and not entry.get("completion_message"):
             entry.update(native, completion_message=completion_message, report_digest=digest, verdict=verdict)
@@ -1926,8 +2289,30 @@ def cmd_dispatch(args) -> int:
     return rc
 
 
+def _halted(project_dir, as_json, *, launching=False):
+    """Print a delivered/canceled status and return its exit code, or None to proceed."""
+    halted = wave.halt_status(project_dir)
+    if not halted:
+        return None
+    if as_json:
+        print(json.dumps(halted, indent=2))
+    elif halted["status"] == "delivered":
+        print(f"DELIVERED: candidate {halted['candidate']}. Nothing to do.")
+    else:
+        print(f"CANCELED at {halted['at']}: {halted.get('reason') or 'no reason given'}. Nothing to do.")
+    return 2 if launching and halted["status"] == "canceled" else 0
+
+
+def _spawn_watch(project_dir, args):
+    if not getattr(args, "dry_run", False) and not getattr(args, "preflight", False):
+        atlas_watch.spawn(project_dir, ATLAS_BIN, disabled=getattr(args, "no_watch", False))
+
+
 def cmd_wave(args) -> int:
     project_dir = Path(args.project_dir).resolve()
+    halted = _halted(project_dir, args.json, launching=True)
+    if halted is not None:
+        return halted
     try:
         res = wave.run_wave(project_dir, KIT_ROOT, resolve_orca_bin(), only=args.job or None,
                             retry=args.retry, dry_run=args.dry_run, item=args.item,
@@ -1954,8 +2339,10 @@ def cmd_wave(args) -> int:
         if not res["starts"]:
             print("Nothing to start.")
         elif not res["dry_run"]:
-            print("Orca wakes the bound coordinator on worker_done.")
-    return 1 if res["blockers"] else 0
+            print("Orca wakes the bound coordinator on worker_done; atlas watch covers a lost wake.")
+    _spawn_watch(project_dir, args)
+    progressed = any(r.get("dispatch") for r in res["results"])
+    return 1 if res["blockers"] and not progressed else 0
 
 
 def cmd_integrate(args) -> int:
@@ -1982,6 +2369,15 @@ def cmd_integrate(args) -> int:
 
 def cmd_resume(args) -> int:
     project_dir = Path(args.project_dir).resolve()
+    halted = _halted(project_dir, args.json)
+    if halted is not None:
+        return halted
+    if args.ack:
+        def ack(run):
+            run.setdefault("acked", {})[args.ack] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        wave.update_run(project_dir, ack)
+        print(json.dumps({"acked": args.ack}) if args.json else f"acknowledged {args.ack}")
+        return 0
     refs: Dict[str, str] = {}
     for pair in args.ref or []:
         if "=" not in pair:
@@ -2010,8 +2406,12 @@ def cmd_resume(args) -> int:
             print(f"{r['state']}  {r['job']} ({r['role']}/{r['agent']}) dispatch={r['dispatch']}")
         for job, reason in res["blockers"]:
             print(f"blocked  {job}: {reason}")
+        step = res.get("judgment")
+        if step:
+            print(f"judgment  {step['kind']} {step['key']} — acknowledge with --ack {step['key']} when handled")
         print(res["next"])
-    return 1 if res["blockers"] else 0
+    _spawn_watch(project_dir, args)
+    return {"blocked": 1}.get(res.get("status"), 0)
 
 
 def cmd_cleanup(args) -> int:
@@ -2286,6 +2686,7 @@ def main() -> int:
         "review", "approval", "verify-approval", "verify-handoff", "reconcile", "check-ci",
         "fishbone", "bots", "dispatch", "wave", "integrate", "resume", "cleanup",
         "forge-merge", "metrics", "bench", "intake", "run", "coordinate",
+        "watch", "deliver", "plan-review", "diagnose", "cancel", "plan-vendors",
     }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
@@ -2413,6 +2814,7 @@ def main() -> int:
     p_wave.add_argument("--skip-plan-check", action="store_true", help="Bypass the Big-route qa/PLAN.md gate")
     p_wave.add_argument("--dry-run", action="store_true")
     p_wave.add_argument("--json", action="store_true")
+    p_wave.add_argument("--no-watch", action="store_true", help="Do not start the background atlas watch")
     p_wave.set_defaults(func=cmd_wave)
 
     p_int = sub.add_parser("integrate", help="Idempotently pin, merge, and close one completed job")
@@ -2429,7 +2831,42 @@ def main() -> int:
     p_res.add_argument("--skip-plan-check", action="store_true", help="Bypass the Big-route qa/PLAN.md gate")
     p_res.add_argument("--dry-run", action="store_true")
     p_res.add_argument("--json", action="store_true")
+    p_res.add_argument("--no-watch", action="store_true", help="Do not start the background atlas watch")
+    p_res.add_argument("--ack", metavar="KEY", help="Record that the printed judgment KEY was handled, then exit")
     p_res.set_defaults(func=cmd_resume)
+
+    p_watch = sub.add_parser("watch", help="Mechanical background sweep for one run; started automatically")
+    p_watch.add_argument("project_dir")
+    p_watch.set_defaults(func=cmd_watch)
+
+    p_del = sub.add_parser("deliver", help="Record terminal local delivery once; later events become no-ops")
+    p_del.add_argument("project_dir")
+    p_del.add_argument("--no-review", action="store_true", help="Focused only: deliver on the outcome receipt without final review")
+    p_del.add_argument("--json", action="store_true")
+    p_del.set_defaults(func=cmd_deliver)
+
+    p_pv = sub.add_parser("plan-vendors", help="Reserve one installed vendor for review before the first wave")
+    p_pv.add_argument("project_dir")
+    p_pv.add_argument("--resolve", choices=("install", "accept", "skip"), help="Record the owner's reviewer gate answer")
+    p_pv.add_argument("--json", action="store_true")
+    p_pv.set_defaults(func=cmd_plan_vendors)
+
+    p_can = sub.add_parser("cancel", help="Persist cancel, then stop this run's exact live workers")
+    p_can.add_argument("project_dir")
+    p_can.add_argument("--reason")
+    p_can.add_argument("--json", action="store_true")
+    p_can.set_defaults(func=cmd_cancel)
+
+    p_plan = sub.add_parser("plan-review", help="Start or recover the plan Gauge for the current board (R-04)")
+    p_plan.add_argument("project_dir")
+    p_plan.add_argument("--no-watch", action="store_true")
+    p_plan.set_defaults(func=cmd_plan_review)
+
+    p_diag = sub.add_parser("diagnose", help="Start or recover the diagnose Gauge for a twice-failed job (R-09)")
+    p_diag.add_argument("project_dir")
+    p_diag.add_argument("job")
+    p_diag.add_argument("--no-watch", action="store_true")
+    p_diag.set_defaults(func=cmd_diagnose)
 
     p_cln = sub.add_parser("cleanup", help="Remove merged worker worktrees once exit is positively verified")
     p_cln.add_argument("project_dir")
@@ -2461,8 +2898,9 @@ def main() -> int:
 
     p_review = sub.add_parser("review", help="Start or recover the final Gauge review")
     p_review.add_argument("project_dir")
-    p_review.add_argument("--round", type=int, choices=(1, 2), default=1)
+    p_review.add_argument("--round", type=int, choices=(1, 2, 3), default=1)
     p_review.add_argument("--preflight", action="store_true", help="Check reviewer availability before starting jobs")
+    p_review.add_argument("--no-watch", action="store_true")
     p_review.set_defaults(func=cmd_review)
 
     p_app = sub.add_parser("approval", help="Verify ordinary candidate-bound Gauge approval against current HEAD")

@@ -1,0 +1,15 @@
+* 03b6c08 atlas: candidate and review order 2026-12-05-csv-import
+* 6bb4d5a atlas: FB-04 handoff
+*   a408482 Merge commit 'b32f9d570a4c5f834f744e744a2866b132db6f55'
+|\  
+| * b32f9d5 Build standalone CSV preview table
+* |   915928a Merge commit 'aeca152f2b6dcffac6fbf021f317e7d3465ca478'
+|\ \  
+| * | aeca152 Build CSV parser and verify sample import
+| |/  
+* / 90b2d03 atlas: FB-01 handoff
+|/  
+* cd8122f seed: package.json for e2e
+* 614311c atlas: apply PLAN-1 findings
+* 167abee atlas: plan 2026-12-05-csv-import
+* 10008c7 seed sample

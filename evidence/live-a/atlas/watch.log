@@ -1,0 +1,18 @@
+{"active": ["PLAN-1"], "changed": false, "exit": null, "judgment": null, "next_sleep": 15.0, "status": "idle", "ts": 1796531315.979348, "wake": null}
+{"active": ["PLAN-1"], "changed": false, "exit": null, "judgment": null, "next_sleep": 30.0, "status": "idle", "ts": 1796531331.4608169, "wake": null}
+{"active": [], "changed": false, "exit": "judgment", "judgment": "plan_done:PLAN-1:ctx_e46fcf192065", "next_sleep": null, "status": "idle", "ts": 1796531361.644382, "wake": "sent"}
+{"watch": "exited", "reason": "judgment"}
+{"active": ["FB-01", "FB-02", "FB-03"], "changed": false, "exit": null, "judgment": null, "next_sleep": 15.0, "status": "idle", "ts": 1796531416.11951, "wake": null}
+{"active": ["FB-01", "FB-02", "FB-03"], "changed": false, "exit": null, "judgment": null, "next_sleep": 30.0, "status": "idle", "ts": 1796531431.914698, "wake": null}
+{"active": ["FB-02", "FB-03"], "changed": false, "exit": null, "judgment": "blocker:FB-01:ctx_e5a11c6ed8a8", "next_sleep": 60.0, "status": "blocked", "ts": 1796531463.573727, "wake": "sent"}
+{"active": [], "changed": false, "exit": "judgment", "judgment": "blocker:FB-01:ctx_e5a11c6ed8a8", "next_sleep": null, "status": "blocked", "ts": 1796531526.106337, "wake": "sent"}
+{"watch": "exited", "reason": "judgment"}
+{"active": ["FB-04"], "changed": false, "exit": null, "judgment": null, "next_sleep": 15.0, "status": "idle", "ts": 1796531905.789981, "wake": null}
+{"active": ["FB-04"], "changed": false, "exit": null, "judgment": null, "next_sleep": 30.0, "status": "idle", "ts": 1796531921.222674, "wake": null}
+{"active": ["FB-04"], "changed": false, "exit": null, "judgment": null, "next_sleep": 60.0, "status": "idle", "ts": 1796531951.7867992, "wake": null}
+{"active": [], "changed": false, "exit": "judgment", "judgment": "outcome_ready:232bf70e43ea260a429951025bba8bcd445e80c0", "next_sleep": null, "status": "idle", "ts": 1796532012.244759, "wake": "sent"}
+{"watch": "exited", "reason": "judgment"}
+{"active": ["REVIEW-1"], "changed": false, "exit": null, "judgment": null, "next_sleep": 15.0, "status": "idle", "ts": 1796532033.2851079, "wake": null}
+{"active": ["REVIEW-1"], "changed": false, "exit": null, "judgment": null, "next_sleep": 30.0, "status": "idle", "ts": 1796532048.8832052, "wake": null}
+{"active": [], "changed": false, "exit": "judgment", "judgment": "review_done:REVIEW-1:ctx_589d9dc86e46", "next_sleep": null, "status": "idle", "ts": 1796532079.37469, "wake": "sent"}
+{"watch": "exited", "reason": "judgment"}

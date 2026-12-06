@@ -1,0 +1,22 @@
+* 5301df4 atlas: refresh outcome evidence
+* 232bf70 atlas: review order REVIEW-1
+* d6de481 atlas: assemble candidate 2026-12-05-csv-import
+* 4850c91 atlas: FB-04 handoff
+*   025549c Merge commit '0bf8e8e0216d2ca829bec926fe65ccf0af93c2e2'
+|\  
+| * 0bf8e8e Record FB-03 browser verification and handoff
+| * 52aa820 Build standalone CSV table preview
+* |   ce9cb46 Merge commit 'e8e9381793100a7075a04a60ff8b824eb76adb7d'
+|\ \  
+| * | e8e9381 Record FB-02 handoff and verification
+| * | ad270ab Implement CSV parser and fixture test
+| |/  
+* |   7a3dcc7 Merge commit '95093970c2656ab6f1aae32f0deeedb7fd8ccbbf'
+|\ \  
+| |/  
+|/|   
+| * 9509397 FB-01: document sample.csv format
+|/  
+* 614311c atlas: apply PLAN-1 findings
+* 167abee atlas: plan 2026-12-05-csv-import
+* 10008c7 seed sample

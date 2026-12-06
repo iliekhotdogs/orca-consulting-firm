@@ -1,0 +1,5 @@
+----------------------------------------------------------------------
+Ran 105 tests in 35.909s
+
+OK
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -q  20.73s user 7.92s system 79% cpu 35.996 total
