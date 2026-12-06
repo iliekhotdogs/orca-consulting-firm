@@ -59,6 +59,7 @@ flowchart TD
 ```
 
 ## Documentation
+- **[`CONTEXT.md`](CONTEXT.md)** — Everything needed to understand the workflow, in one place. Start here.
 - **[`RULES.md`](RULES.md)** — 14 short normative rules.
 - **[`ARCHITECTURE.md`](ARCHITECTURE.md)** — Module map and Orca 1.4.284 terminal-scoping topology.
 - **[`PILOT.md`](PILOT.md)** — first live test of v6.
