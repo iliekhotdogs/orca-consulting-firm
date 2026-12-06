@@ -86,7 +86,7 @@ class TestAtlasCoordinator(unittest.TestCase):
             "id": ident, "title": f"Produce {output}", "owner": "forge",
             "needs": needs or {}, "ac": [ac], "outputs": [output],
             "inputs": ["BRIEF.md"], "tools_needed": ["Edit"],
-            "check": "test -s " + output, "est_minutes": 10,
+            "check": "grep -q . " + output, "est_minutes": 10,
         }
         if requires is not None:
             row["requires"] = requires
@@ -160,7 +160,7 @@ class TestAtlasCoordinator(unittest.TestCase):
         )
         evidence = self.project / "verification" / "evidence" / "FB-01.md"
         evidence.parent.mkdir(parents=True, exist_ok=True)
-        evidence.write_text("Check: test -s artifacts/source.md\nObserved: source exists\nResult: PASS\n", encoding="utf-8")
+        evidence.write_text("Check: grep -q . artifacts/source.md\nObserved: source has content\nResult: PASS\n", encoding="utf-8")
         tasks = json.loads(self.task_state.read_text(encoding="utf-8"))
         tasks[0].update(status="completed", result={"outcome": "succeeded"}, completed_at="2026-12-03T12:00:00Z")
         self.task_state.write_text(json.dumps(tasks), encoding="utf-8")
