@@ -20,14 +20,15 @@ The owner authorized live runs A and B, and PRs only if both passed. Both passed
 | PR 2 checkout ownership, local completion | `6adb318` |
 | PR 3 reviewer availability, evidence, drift | `c692e6c` |
 | Live-run fixes | `032a15c`, `c8fa19c`, `862401c`, `b20fc5a`, `f9399a7`, `5bdbb18` |
+| Merge of origin/main `d1edea7` (#17 plan guards) | `8a63652` |
 
 ## Test runs
 
 | Run | Result | File |
 |---|---|---|
 | Baseline suite | 105 tests OK | `evidence/00-baseline.txt` |
-| macOS, Python 3.9.6, final HEAD | 147 tests OK | `evidence/final-tests.txt` |
-| Linux (`docker python:3.12`, Python 3.12.16, git 2.47.3), final HEAD | 147 tests OK | `evidence/linux-tests.txt` |
+| macOS, Python 3.9.6, final HEAD | 151 tests OK | `evidence/final-tests.txt` |
+| Linux (`docker python:3.12`, Python 3.12.16, git 2.47.3), final HEAD | 151 tests OK | `evidence/linux-tests.txt` |
 
 Reproduce-first: each new test file was also run against BASELINE (`evidence/PR*/baseline-fails.txt`).
 
@@ -86,7 +87,7 @@ All results are from the final HEAD on macOS and Linux.
 | Round 2 without CHANGES_REQUIRED refused | `test_round_two_requires_changes_requested` | PASS |
 | Round 2 lists only changed paths and affected CHKs; a UI change adds Browser checks | `test_round_two_scope` | PASS |
 | Installed SKILL.md edit → `PARITY: DRIFT (SKILL.md (diverged))`; template edit → drift naming it | `test_doctor_detects_skill_and_asset_drift` | PASS |
-| §11 keep-working list and every pre-existing test | full suite | PASS (147) |
+| §11 keep-working list and every pre-existing test | full suite | PASS (151, including origin/main's `test_plan_guards`) |
 
 ## Deviations
 
@@ -156,6 +157,14 @@ Scout, FB-02..04 Forge, FB-05 `requires: release`). Evidence: `evidence/live-a/`
 | `f9399a7`, `5bdbb18` | A Scout writing in the shared checkout made "commit the project folder first" refuse every isolated launch | `test_staggered_scout_handoff_preserves_unrelated_edits` (fails on `5bdbb18^^`) |
 
 Old fixtures with no route (treated as Big since PR 0) now declare `Focused`, so the new plan gate does not apply to them.
+
+### Merge with origin/main
+
+origin/main moved during this work: #17 added a Big-route gate on a hand-written `qa/PLAN.md` and `--skip-plan-check`.
+The merge (`8a63652`) keeps both routes. A wave starts when the newest `PLAN-<n>` from `atlas plan-review` is acked or a
+non-blocking `qa/PLAN.md` exists. A blocking `qa/PLAN.md` raises, a running plan review makes the wave wait, and with
+neither present the wave raises with both routes named. The live runs predate this merge. Their path (acked `PLAN-1`)
+is unchanged by it, and the merged suite covers both routes.
 
 ### Live deviations
 
