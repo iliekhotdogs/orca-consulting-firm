@@ -81,7 +81,7 @@ class FishboneRepoOutputsTest(unittest.TestCase):
             {
                 "id": "FB-01",
                 "title": "Implement math helper",
-                "owner": "Forge",
+                "owner": "Atlas",
                 "needs": {},
                 "ac": ["AC-01"],
                 "outputs": ["repo:src/math.js"],
@@ -90,11 +90,11 @@ class FishboneRepoOutputsTest(unittest.TestCase):
             {
                 "id": "FB-02",
                 "title": "Review math helper",
-                "owner": "Gauge",
+                "owner": "Atlas",
                 "needs": {"FB-01": "Review math.js."},
                 "ac": ["AC-02"],
                 "outputs": ["qa/REVIEW-round-1.md"],
-                "check": "Verify verdict",
+                "check": "node --test",
             },
         ])
         lint = self.atlas("fishbone", "lint", str(self.project))

@@ -34,6 +34,6 @@
     "{job.work_order}",
     "{job.inputs}"
   ],
-  "prompt": "You get a curated packet, never the coordinator's chat. The work order names your mode.\nplan: find gaps, hidden decisions, and a wider parallel cut. diagnose: find the root cause.\nreview: judge the delta against the acceptance criteria; run the decisive checks yourself once.\nReport only blocking findings plus at most 3 nits. Do not re-verify unchanged, passed work.\nWrite qa/REVIEW-round-N.md with one verdict token: APPROVED, CHANGES_REQUIRED, or ESCALATE_CIRCUIT_BREAKER.\nNever edit deliverables. Report with worker_done. Stop.\n",
+  "prompt": "You get a curated packet, never the coordinator's chat. The work order names your mode.\nplan: find gaps, hidden decisions, and a wider parallel cut. diagnose: find the root cause.\nreview: judge the delta against the acceptance criteria; run the decisive checks yourself once.\nReport only blocking findings plus at most 3 nits. Do not re-verify unchanged, passed work.\nUse the report path in the work order. Final reviews include one verdict token: APPROVED, CHANGES_REQUIRED, or ESCALATE_CIRCUIT_BREAKER.\nNever edit deliverables. Report with worker_done. Stop.\n",
   "writes_scope": "qa/"
 }

@@ -334,8 +334,8 @@ def lint_plan(project, kit_root=None):
     }
 
 
-def record_verification(project, ident, verify_handoff, attempt=None):
-    state = inspect(project)
+def verification_proof(project, ident, verify_handoff, attempt=None, *, state=None):
+    state = inspect(project) if state is None else state
     rows = {job["id"]: job for job in state["jobs"]}
     if ident not in rows:
         raise ValueError(f"Unknown job: {ident}")
@@ -354,11 +354,16 @@ def record_verification(project, ident, verify_handoff, attempt=None):
         raise ValueError("; ".join(result["issues"]))
     if {item["path"] for item in result["checked_outputs"]} != set(job["outputs"]):
         raise ValueError(f"Handoff for {ident} includes outputs outside the plan")
-    verify_evidence(project, evidence_path(ident))
+    verify_evidence(project, evidence_path(ident), job["check"])
+    return proof
+
+
+def record_verification(project, ident, verify_handoff, attempt=None):
+    proof = verification_proof(project, ident, verify_handoff, attempt)
     write_receipt(receipt_path(project, ident), proof, evidence_path(ident))
 
 
-def verify_evidence(project, relative_path):
+def verify_evidence(project, relative_path, planned_check):
     evidence = local_path(project, relative_path).read_text(encoding="utf-8")
     if [value.strip() for value in re.findall(r"^Result:[ \t]*([^\n]+)", evidence, re.M)] != ["PASS"]:
         raise ValueError(f"{relative_path} must record a single 'Result: PASS' after verification")
@@ -366,9 +371,14 @@ def verify_evidence(project, relative_path):
         if not re.search(rf"^{field}:[ \t]*[^ \t\n][^\n]*$", evidence, re.M):
             raise ValueError(f"{relative_path} must record '{field}: …'")
 
+    checks = [value.strip() for value in re.findall(r"^Check:[ \t]*([^\n]+)", evidence, re.M)]
+    if checks != [planned_check.strip()]:
+        raise ValueError(f"{relative_path} must record the planned check: {planned_check}")
 
-def outcome_proof(project, state, package_digest):
+
+def outcome_proof(project, state, package_digest, candidate=None):
     return {
+        "candidate": candidate,
         "outcome": state["outcome"],
         "check": state["outcome_check"],
         "jobs": {job["id"]: job["proof"] for job in state["jobs"]},
@@ -396,21 +406,24 @@ def write_receipt(receipt, proof, evidence_key):
         atomic_write_text(receipt, json.dumps(proof, indent=2, sort_keys=True) + "\n")
 
 
-def finish(project, state, package_digest):
+def finish(project, state, package_digest, candidate=None):
     if not state["complete"]:
         raise ValueError("Close all Fishbone jobs before recording the outcome check")
-    verify_evidence(project, OUTCOME_EVIDENCE)
-    proof = outcome_proof(project, state, package_digest)
+    verify_evidence(project, OUTCOME_EVIDENCE, state["outcome_check"])
+    proof = outcome_proof(project, state, package_digest, candidate)
     write_receipt(receipt_path(project, "outcome"), proof, OUTCOME_EVIDENCE)
 
 
-def outcome_receipt(project, state, package_digest):
+def outcome_receipt(project, state, package_digest, candidate=None):
     if not state["complete"]:
         raise ValueError("The Fishbone plan has unverified jobs")
     receipt = receipt_path(project, "outcome")
     try:
         data = receipt.read_bytes()
-        if json.loads(data) == outcome_proof(project, state, package_digest):
+        saved = json.loads(data)
+        if isinstance(saved, dict) and candidate is None:
+            saved["candidate"] = None
+        if saved == outcome_proof(project, state, package_digest, candidate):
             return hashlib.sha256(data).hexdigest()
     except (FileNotFoundError, ValueError):
         pass

@@ -339,11 +339,10 @@ class TestAtlasCoordinator(unittest.TestCase):
     def test_preexisting_verified_fishbone_evidence_without_owned_attempt_is_not_credited(self):
         self.complete_first_attempt_on_disk()
         close = run_atlas("fishbone", "close", self.project, "FB-01", "--json", env=self.env)
-        self.assertEqual(close.returncode, 0, close.stdout + close.stderr)
+        self.assertEqual(close.returncode, 2, close.stdout + close.stderr)
         status = self.command("status")
         row = next(row for row in status["jobs"] if row["id"] == "FB-01")
-        self.assertEqual(row["status"], "blocked")
-        self.assertIn("no matching coordinator attempt", row["reason"].lower())
+        self.assertEqual(row["status"], "ready")
         self.assertFalse(any(c[:2] == ["terminal", "create"] for c in self.calls_log()))
 
     def test_nested_trust_prompt_closes_owned_terminal_without_attaching(self):

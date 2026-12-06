@@ -60,10 +60,10 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         self.assertEqual(d1["launch_key"], "scout-FB-01")
         self.assertEqual(d2["launch_key"], "scout-FB-02")
         self.assertNotEqual(d1["generated_files"]["prompt"], d2["generated_files"]["prompt"])
-        self.assertIn("competitors alpha", Path(d1["generated_files"]["prompt"]).read_text(encoding="utf-8"))
-        self.assertIn("pricing beta", Path(d2["generated_files"]["prompt"]).read_text(encoding="utf-8"))
+        self.assertIn("competitors alpha", d1["preview_prompt"])
+        self.assertIn("pricing beta", d2["preview_prompt"])
         # D-2: --dry-run must never write .atlas/receipts/
-        self.assertFalse((ws / ".atlas" / "receipts").exists())
+        self.assertFalse((ws / ".atlas").exists())
 
     def test_adhoc_dispatches_without_job_get_unique_keys(self):
         ws = self.root / "ws-adhoc"
@@ -91,7 +91,7 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
         dw = json.loads(r_worker.stdout)
         self.assertTrue(dw["context_budget"]["brief_injected"])
         self.assertFalse(dw["context_budget"]["fresh_context_enforced"])
-        self.assertIn("Decision: use PostgreSQL.", Path(dw["generated_files"]["prompt"]).read_text(encoding="utf-8"))
+        self.assertIn("Decision: use PostgreSQL.", dw["preview_prompt"])
 
         for reviewer in ("gauge", "vex"):
             r_rev = run_atlas([
@@ -102,7 +102,7 @@ class TestV51ParallelAndLeanRoster(unittest.TestCase):
             dr = json.loads(r_rev.stdout)
             self.assertFalse(dr["context_budget"]["brief_injected"])
             self.assertTrue(dr["context_budget"]["fresh_context_enforced"])
-            self.assertNotIn("Decision: use PostgreSQL.", Path(dr["generated_files"]["prompt"]).read_text(encoding="utf-8"))
+            self.assertNotIn("Decision: use PostgreSQL.", dr["preview_prompt"])
 
     def test_per_dispatch_tier_override_and_invalid_tier_rejection(self):
         ws = self.root / "ws-tier"

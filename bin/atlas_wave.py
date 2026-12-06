@@ -1,5 +1,6 @@
 """`atlas wave`: start every READY Fishbone job as a fresh native Orca worker, in parallel (RULES R-05..R-07)."""
 
+import hashlib
 import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -45,6 +46,8 @@ def _active_attempts(jobs, started, retries):
             continue
         if entry.get("state") == "not_started":
             continue
+        if entry.get("liveness") == "exited":
+            continue
         if entry.get("dispatch_status") == "completed" and entry.get("outcome") == "succeeded":
             continue
         count += 1
@@ -88,7 +91,9 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
         if only and ident not in only:
             continue
         role = str(job.get("owner", "")).strip().lower()
-        if job["status"] not in {"READY", "STALE"}:
+        if job.get("requires"):
+            skipped.append((ident, "unsupported authorization requirements in native wave"))
+        elif job["status"] not in {"READY", "STALE"}:
             skipped.append((ident, job["status"]))
         elif role == "atlas":
             skipped.append((ident, "owned by Atlas; do it in-session"))
@@ -131,14 +136,16 @@ def plan_wave(project: Path, kit_root: Path, only=None, started=None, retries=No
             starts.append({"job": ident, "role": role, "agent": agent, "model": model})
     repo = repo_root(project)
     parallel = sum(s["role"] == "forge" for s in starts) > 1
+    isolated_batch = parallel or any(
+        entry.get("isolated") and ident in jobs and jobs[ident]["status"] != "VERIFIED"
+        for ident, entry in started.items()
+    ) or (sum(start["role"] == "forge" for start in starts) == 1 and any(
+        ident in started and row["status"] != "VERIFIED" and row["owner"].strip().lower() == "forge"
+        for ident, row in jobs.items()
+    ))
     for start in starts:
         job = start["job"]
-        other_forge = any(
-            ident != job and ident in started and row["status"] != "VERIFIED"
-            and row["owner"].strip().lower() == "forge"
-            for ident, row in jobs.items()
-        )
-        if start["role"] == "forge" and (parallel or other_forge):
+        if isolated_batch:
             # The first Git worktree is the registered repo, even in a linked checkout.
             raw_main = git(repo, "worktree", "list", "--porcelain", "-z").split("\0", 1)[0].removeprefix("worktree ")
             main = str(Path(raw_main).resolve())
@@ -214,7 +221,7 @@ def command(orca, project, start, entry=None, item=None):
     if previous:
         cmd += ["--task", entry["task_id"], "--retry-of", previous]
     else:
-        cmd += ["--spec-file", str(project / "orders" / f"{start['job']}.md"),
+        cmd += ["--spec-file", str(project / (entry.get("spec_path") or f"orders/{start['job']}.md")),
                 "--task-title", entry.get("title") or start["job"]]
     if entry:
         cmd += ["--run", entry["run_id"], "--retry-request", entry["request_id"], "--full"]
@@ -273,6 +280,12 @@ def _extract_worktree_path(payload):
             if candidate and not candidate.startswith("workspace:"):
                 return candidate
     return None
+
+
+def _native_worktree_id(payload):
+    return (payload.get("worktreeId") or (payload.get("worker") or {}).get("worktreeId")
+            or ((payload.get("projection") or {}).get("workspace") or {}).get("id")
+            or (payload.get("terminalResource") or {}).get("worktreeId"))
 
 
 def recover_dispatch(orca, project, job, entry):
@@ -354,12 +367,23 @@ def recover_dispatch(orca, project, job, entry):
         "dispatch_status": native.get("status"),
         "outcome": projection.get("outcome"),
         "liveness": (projection.get("liveness") or {}).get("verdict"),
+        "assignee": native.get("assigneeHandle"),
     }
     wt_path = _extract_worktree_path(observation)
+    wt_id = _native_worktree_id(observation)
+    if wt_id:
+        recovered["worktree_id"] = wt_id
+    for key in ("worktree_path", "worktree_id"):
+        if entry.get(key) and recovered.get(key) and entry[key] != recovered[key]:
+            raise ValueError(f"{job}: recorded worker {key} changed")
     if wt_path:
         recovered["worktree_path"] = wt_path
+    if entry.get("spec_digest"):
+        spec = (row.get("spec") or "").strip().encode("utf-8")
+        if hashlib.sha256(spec).hexdigest() != entry["spec_digest"]:
+            raise ValueError(f"dispatch {latest} has a different review order")
     provider_model = (projection.get("provider") or {}).get("model")
-    if provider_model and not entry.get("model"):
+    if provider_model:
         recovered["model"] = provider_model
     return recovered
 
@@ -372,7 +396,7 @@ def launch(cmd):
     return proc.returncode, decode_receipt(proc.stdout), proc.stdout.strip(), proc.stderr.strip()
 
 
-def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, item=None):
+def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, item=None, review=None):
     path = project / LEDGER
     if dry_run:
         starts, skipped = plan_wave(project, kit_root, only)
@@ -429,7 +453,7 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                 result["blockers"].append((job, entry["blocker"]))
             save()
 
-        starts, skipped = plan_wave(project, kit_root, only, entries, retries)
+        starts, skipped = review(entries) if review else plan_wave(project, kit_root, only, entries, retries)
         result["skipped"] = skipped
         runs = {entry["run_id"] for entry in entries.values() if entry.get("run_id")}
         if len(runs) > 1:
@@ -447,7 +471,7 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
             return result
         if any("new-top-level" in start["worktree"] for start in starts):
             # New worktrees see committed project files from the selected base.
-            if git(project, "status", "--porcelain", "--", ".", ":(exclude).atlas"):
+            if git(project, "status", "--porcelain", "--", ".", ":(exclude).atlas", ":(exclude).atlas-fishbone"):
                 raise ValueError(f"Commit the project folder first so worker worktrees can see it: {project}")
         if not bound:
             created = read_orca(orca, "run-create", "--objective", f"Atlas wave: {project.name}")
@@ -470,6 +494,11 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                 "state": "intent",
                 "title": f"{job} [atlas:{request}]",
             }
+            entry.update(start.get("review_binding") or {})
+            if not start.get("review_binding"):
+                evidence = project / fishbone.evidence_path(job)
+                if evidence.is_file():
+                    entry["prior_evidence"] = hashlib.sha256(evidence.read_bytes()).hexdigest()
             if item is not None:
                 entry["item"] = item
             if old.get("dispatch"):
@@ -496,6 +525,8 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                     wt_info = response.get("worktree") if isinstance(response.get("worktree"), dict) else {}
                     wt_path = _extract_worktree_path(response)
                     wt_branch = response.get("branch") or wt_info.get("branch")
+                    if _native_worktree_id(response):
+                        entry["worktree_id"] = _native_worktree_id(response)
                     if wt_path:
                         entry["worktree_path"] = wt_path
                     if wt_branch:
@@ -527,23 +558,30 @@ def _is_ancestor(repo, ancestor, descendant):
 
 
 def _resolve_worker_commit(repo, entry, ref=None):
-    integ = entry.get("integration") or {}
-    if integ.get("worker_sha"):
-        return git(repo, "rev-parse", "--verify", f"{integ['worker_sha']}^{{commit}}")
-    candidates = []
-    if ref:
-        candidates.append((repo, ref))
-    if entry.get("branch"):
-        candidates.append((repo, entry["branch"]))
-    wt_path = entry.get("worktree_path")
-    if wt_path and Path(wt_path).is_dir():
-        candidates.append((Path(wt_path), "HEAD"))
-    for target_dir, rev in candidates:
-        try:
-            return git(target_dir, "rev-parse", "--verify", f"{rev}^{{commit}}")
-        except (OSError, subprocess.CalledProcessError):
-            continue
-    raise ValueError("cannot resolve worker commit for isolated job; pass --ref <branch|sha>")
+    pinned = (entry.get("integration") or {}).get("worker_sha")
+    if pinned:
+        worker_sha = git(repo, "rev-parse", "--verify", f"{pinned}^{{commit}}")
+    else:
+        wt = worker_worktree(repo, entry)
+        worker_sha = git(wt, "rev-parse", "HEAD")
+    if ref and git(repo, "rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}") != worker_sha:
+        raise ValueError("Supplied ref does not identify the recorded worker commit")
+    return worker_sha
+
+
+def worker_worktree(repo, entry):
+    if not entry.get("worktree_path"):
+        raise ValueError("Orca did not establish the worker worktree")
+    wt = Path(entry["worktree_path"]).resolve()
+    if wt == repo or repo_root(wt) != wt:
+        raise ValueError("Recorded worker worktree does not identify a separate Git checkout")
+    common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if git(wt, *common) != git(repo, *common):
+        raise ValueError("Recorded worker worktree belongs to a different repository")
+    branch = git(wt, "symbolic-ref", "--short", "HEAD")
+    if entry.get("branch") and branch != entry["branch"]:
+        raise ValueError("Recorded worker worktree changed branches")
+    return wt
 
 
 def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=None):
@@ -561,6 +599,8 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
         if job_id not in rows:
             raise ValueError(f"Unknown job: {job_id}")
         entry = entries.get(job_id)
+        if rows[job_id].get("requires") or rows[job_id]["status"] == "BLOCKED":
+            raise ValueError(f"{job_id}: unmet prerequisites or unsupported authorization requirements")
         if rows[job_id]["status"] == "VERIFIED":
             if entry is not None:
                 integ = dict(entry.get("integration") or {})
@@ -591,16 +631,32 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
             )
 
         merged = False
-        isolated = bool(entry.get("isolated")) or bool(ref)
+        isolated = bool(entry.get("isolated"))
+        if ref and not isolated:
+            raise ValueError("An explicit ref requires an isolated worker attempt")
         integ = dict(entry.get("integration") or {})
         if isolated:
             # 2. Pin worker commit and verify base_sha ancestry before touching Git (R2.2, R4).
             worker_sha = _resolve_worker_commit(repo, entry, ref=ref)
+            if not entry.get("branch"):
+                entry["branch"] = git(worker_worktree(repo, entry), "symbolic-ref", "--short", "HEAD")
             base_sha = entry.get("base_sha")
             if base_sha and not _is_ancestor(repo, base_sha, worker_sha):
                 raise ValueError(
                     f"{job_id}: worker commit {worker_sha[:12]} does not descend from pinned base {base_sha[:12]}"
                 )
+            if not _is_ancestor(repo, worker_sha, "HEAD"):
+                wt = worker_worktree(repo, entry)
+                if git(wt, "rev-parse", "HEAD") != worker_sha or git(wt, "status", "--porcelain"):
+                    raise ValueError(f"{job_id}: worker checkout differs from its committed output")
+                worker_project = wt / project.relative_to(repo)
+                proof = fishbone.verification_proof(worker_project, job_id, verify_handoff,
+                                                     native["dispatch"], state=state)
+                if entry.get("prior_evidence") == proof["files"][fishbone.evidence_path(job_id)]:
+                    raise ValueError(f"{job_id}: refresh evidence from the recorded attempt")
+                evidence = (worker_project / fishbone.evidence_path(job_id)).relative_to(wt).as_posix()
+                if not git(wt, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", worker_sha, "--", evidence):
+                    raise ValueError(f"{job_id}: worker commit did not refresh its check evidence")
             if integ.get("state") not in {"merged", "closed"}:
                 integ.update(state="pinned", worker_sha=worker_sha)
                 entry["integration"] = integ
@@ -638,6 +694,9 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
         refreshed_row = next(r for r in refreshed["jobs"] if r["id"] == job_id)
         closed = False
         if refreshed_row["status"] != "VERIFIED":
+            evidence = project / fishbone.evidence_path(job_id)
+            if entry.get("prior_evidence") and fishbone.read_digest(evidence) == entry["prior_evidence"]:
+                raise ValueError(f"{job_id}: refresh evidence from the recorded attempt")
             fishbone.record_verification(project, job_id, verify_handoff, attempt=native["dispatch"])
             closed = True
         integ["state"] = "closed"
@@ -683,13 +742,39 @@ def cleanup_worktrees(project: Path, orca: str, only=None):
             except (OSError, ValueError) as error:
                 blockers.append((job_id, f"cannot verify worker exit: {error}"))
                 continue
-            entry.update(native)
             if native["liveness"] != "exited":
                 blockers.append((job_id, f"worker {native['dispatch']} liveness is '{native['liveness']}', not exited"))
                 save()
                 continue
+            try:
+                identity = entry.get("worktree_id")
+                if not identity or identity != native.get("worktree_id"):
+                    raise ValueError("cannot confirm native worktree identity")
+                if native.get("worktree_path") != entry["worktree_path"]:
+                    raise ValueError("native worktree path changed")
+                wt = worker_worktree(repo, entry)
+                if not entry.get("branch") or git(wt, "rev-parse", "HEAD") != worker_sha or git(wt, "status", "--porcelain"):
+                    raise ValueError("worktree branch, tip or cleanliness changed")
+                for other_job, other in entries.items():
+                    if other_job != job_id and (other.get("worktree_id") == identity
+                                                or other.get("worktree_path") == str(wt)):
+                        occupant = recover_dispatch(orca, project, other_job, other)
+                        if occupant["liveness"] != "exited":
+                            raise ValueError(f"{other_job} may still occupy the worktree")
+                terminal_list = subprocess.run(
+                    [orca, "terminal", "list", "--environment", "local", "--worktree", f"id:{identity}", "--json"],
+                    capture_output=True, text=True, check=True,
+                )
+                receipt = decode_receipt(terminal_list.stdout)
+                inventory = receipt.get("result") or {}
+                if receipt.get("ok") is not True or inventory.get("terminals") != [] or inventory.get("truncated"):
+                    raise ValueError("worktree has live terminals or occupancy is unknown")
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                blockers.append((job_id, str(error)))
+                continue
             proc = subprocess.run(
-                [orca, "worktree", "rm", "--worktree", f"path:{entry['worktree_path']}", "--delete-branch", "--json"],
+                [orca, "worktree", "rm", "--environment", "local", "--worktree", f"id:{identity}",
+                 "--delete-branch", "--json"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
             )
             if proc.returncode != 0:
@@ -725,9 +810,21 @@ def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, ref
             continue
         if native["dispatch_status"] == "completed" and native["outcome"] == "succeeded":
             try:
-                integrated.append(integrate_job(project, job_id, orca, verify_handoff, ref=refs.get(job_id)))
+                if dry_run:
+                    integrated.append({"job": job_id, "dispatch": native["dispatch"], "planned": True})
+                else:
+                    integrated.append(integrate_job(project, job_id, orca, verify_handoff, ref=refs.get(job_id)))
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 blockers.append((job_id, str(error)))
     wave_result = run_wave(project, kit_root, orca, dry_run=dry_run, item=item)
     blockers.extend(wave_result.get("blockers") or [])
-    return {"integrated": integrated, "wave": wave_result, "blockers": blockers}
+    state = fishbone.inspect(project)
+    if state["complete"]:
+        next_action = "All jobs verified. Finish the outcome or check final approval."
+    elif any(result.get("dispatch") for result in wave_result["results"]):
+        next_action = "Wait for the dispatched workers."
+    else:
+        pending = {row["id"] for row in state["jobs"] if row["status"] != "VERIFIED"}
+        reasons = [f"{job}: {reason}" for job, reason in wave_result["skipped"] if job in pending]
+        next_action = "Jobs remain open. " + " | ".join(reasons or ["Inspect the pending attempts."])
+    return {"integrated": integrated, "wave": wave_result, "blockers": blockers, "next": next_action}
