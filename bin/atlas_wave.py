@@ -633,8 +633,51 @@ def launch(cmd):
     return proc.returncode, decode_receipt(proc.stdout), proc.stdout.strip(), proc.stderr.strip()
 
 
+def _project_route(project):
+    brief = project / "BRIEF.md"
+    if not brief.is_file():
+        return ""
+    text = brief.read_text(encoding="utf-8", errors="replace")
+    match = re.search(
+        r"^\s*-\s*\*\*(?:Active Route|Current Workflow Mode):\*\*\s*`?([^`\n]+)`?",
+        text,
+        re.MULTILINE | re.IGNORECASE,
+    )
+    return match.group(1).strip() if match else ""
+
+
+def verify_plan_gate(project):
+    """Require a non-blocking qa/PLAN.md before launching a Big wave (R-04)."""
+    if _project_route(project).lower() != "big":
+        return
+    plan_doc = project / "qa" / "PLAN.md"
+    if not plan_doc.is_file():
+        raise ValueError(
+            "Big route requires qa/PLAN.md before launching a wave "
+            "(run Gauge plan check or pass --skip-plan-check)"
+        )
+    text = plan_doc.read_text(encoding="utf-8", errors="replace")
+    if not text.strip():
+        raise ValueError(
+            "Big route requires a non-empty qa/PLAN.md before launching a wave "
+            "(run Gauge plan check or pass --skip-plan-check)"
+        )
+    if re.search(r"\b(?:CHANGES_REQUIRED|ESCALATE_CIRCUIT_BREAKER)\b|^\s*Result:\s*FAIL\b", text, re.MULTILINE):
+        raise ValueError(
+            "qa/PLAN.md has a blocking/failing verdict; resolve findings before launching a wave "
+            "(or pass --skip-plan-check)"
+        )
+
+
 def plan_gate(project):
-    """R-04: no job starts before a required plan review is acked. Returns (blockers, skipped) or None."""
+    """R-04: no job starts before the plan is checked. Returns (blockers, skipped) or None.
+
+    Either the newest `atlas plan-review` attempt (qa/PLAN-<n>.md) is acked, or a hand-written
+    qa/PLAN.md has no blocking verdict. Raises ValueError when neither exists.
+    """
+    if (project / "qa" / "PLAN.md").is_file():
+        verify_plan_gate(project)  # raises on an empty or blocking qa/PLAN.md
+        return None
     if not fishbone.plan_review_required(project)["required"]:
         return None
     plans = [key for key in read_ledger(project / LEDGER) if re.fullmatch(r"PLAN-\d+", key)]
@@ -645,15 +688,16 @@ def plan_gate(project):
             return None
         # The plan review is running or awaiting its ack; judgment raises plan_done, not a blocker.
         return [], [("wave", f"waiting for the {latest} ack")]
-    return [("wave", "plan review required: run atlas plan-review, apply findings, "
-                     "then atlas resume --ack <plan_done key>")], []
+    raise ValueError("plan review required before launching a wave: run atlas plan-review, apply findings, "
+                     "then atlas resume --ack <plan_done key> (or write a non-blocking qa/PLAN.md, "
+                     "or pass --skip-plan-check)")
 
 
 def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, item=None, review=None,
-             observed=None):
+             observed=None, skip_plan_check=False):
     path = project / LEDGER
     observed = observed or {}
-    gate = None if review else plan_gate(project)
+    gate = None if review or skip_plan_check else plan_gate(project)
     if gate:
         return {"starts": [], "commands": [], "results": [], "skipped": gate[1], "blockers": gate[0],
                 "observed": [], "dry_run": dry_run, "run": None}
@@ -1246,7 +1290,8 @@ def _observe_reviewers(project, orca, entries):
     return collected, blockers
 
 
-def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, refs=None, dry_run=False, item=None):
+def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, refs=None, dry_run=False, item=None,
+                   skip_plan_check=False):
     """Idempotent wake/restart sweep: integrate completed jobs, then start newly READY jobs (R3)."""
     halted = halt_status(project)
     if halted:
@@ -1286,7 +1331,8 @@ def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, ref
         blockers.extend(review_blockers)
     blocked_jobs = {job for job, _ in blockers}
     wave_result = run_wave(project, kit_root, orca, dry_run=dry_run, item=item,
-                           observed={k: v for k, v in observed.items() if k not in blocked_jobs})
+                           observed={k: v for k, v in observed.items() if k not in blocked_jobs},
+                           skip_plan_check=skip_plan_check)
     for job, reason in wave_result.get("blockers") or []:
         if (job, reason) not in blockers:
             blockers.append((job, reason))

@@ -392,6 +392,14 @@ def lint_plan(project, kit_root=None):
         check_str = str(job.get("check") or "").strip()
         if "\n" in check_str:
             errors.append(f"{ident}: check must be a single command or named inspection")
+        elif check_str:
+            parts = [p.strip() for p in re.split(r"&&|;", check_str) if p.strip()]
+            hollow = re.compile(
+                r"^(?::|true|exit\s+0|echo(?:\s|$)|printf(?:\s|$)|test\s+-[efsd](?:\s|$)|\[\s+-[efsd]\s|ls(?:\s|$)|stat(?:\s|$))",
+                re.IGNORECASE,
+            )
+            if parts and all(hollow.match(p) for p in parts):
+                errors.append(f"{ident}: check '{check_str}' is hollow (no-op or existence-only) — verify real behavior")
         est = job.get("est_minutes")
         if est is not None:
             if not isinstance(est, (int, float)) or est > 30:

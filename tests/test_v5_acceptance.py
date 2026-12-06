@@ -135,7 +135,7 @@ class TestV5Acceptance(unittest.TestCase):
                     "id": "FB-01", "title": "Research API limits", "owner": "scout",
                     "needs": {}, "ac": ["AC-01"], "outputs": ["artifacts/research.md"],
                     "inputs": ["BRIEF.md"], "tools_needed": ["WebSearch"],
-                    "check": "test -s artifacts/research.md", "est_minutes": 15,
+                    "check": "grep -q . artifacts/research.md", "est_minutes": 15,
                 },
                 {
                     "id": "FB-02", "title": "Implement core module", "owner": "forge",

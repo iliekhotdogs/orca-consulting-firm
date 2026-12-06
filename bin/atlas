@@ -2315,7 +2315,8 @@ def cmd_wave(args) -> int:
         return halted
     try:
         res = wave.run_wave(project_dir, KIT_ROOT, resolve_orca_bin(), only=args.job or None,
-                            retry=args.retry, dry_run=args.dry_run, item=args.item)
+                            retry=args.retry, dry_run=args.dry_run, item=args.item,
+                            skip_plan_check=args.skip_plan_check)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 2
@@ -2388,6 +2389,7 @@ def cmd_resume(args) -> int:
         res = wave.resume_project(
             project_dir, KIT_ROOT, resolve_orca_bin(), verify_handoff_file,
             refs=refs, dry_run=args.dry_run, item=args.item,
+            skip_plan_check=args.skip_plan_check,
         )
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
@@ -2809,6 +2811,7 @@ def main() -> int:
     p_wave.add_argument("--job", action="append", help="Limit to these job IDs (repeatable)")
     p_wave.add_argument("--retry", action="store_true", help="Retry proven failed or stopped attempts; unresolved identities remain blocked")
     p_wave.add_argument("--item", type=int, help="Link each start to this bot item from its bot chat")
+    p_wave.add_argument("--skip-plan-check", action="store_true", help="Bypass the Big-route qa/PLAN.md gate")
     p_wave.add_argument("--dry-run", action="store_true")
     p_wave.add_argument("--json", action="store_true")
     p_wave.add_argument("--no-watch", action="store_true", help="Do not start the background atlas watch")
@@ -2825,6 +2828,7 @@ def main() -> int:
     p_res.add_argument("project_dir")
     p_res.add_argument("--ref", action="append", help="Optional JOB=REF mapping for isolated Forge jobs (repeatable)")
     p_res.add_argument("--item", type=int, help="Link each start to this bot item from its bot chat")
+    p_res.add_argument("--skip-plan-check", action="store_true", help="Bypass the Big-route qa/PLAN.md gate")
     p_res.add_argument("--dry-run", action="store_true")
     p_res.add_argument("--json", action="store_true")
     p_res.add_argument("--no-watch", action="store_true", help="Do not start the background atlas watch")

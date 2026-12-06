@@ -230,8 +230,9 @@ class ReviewerLaunchTests(unittest.TestCase):
         self.assertEqual(data["judgment"]["key"], "plan_done:PLAN-2:ctx_2")
 
     def test_big_wave_waits_for_plan_review_ack(self):
-        blocked, data = self.rig.json("wave", self.rig.project, "--json")
-        self.assertTrue(any("plan review required" in why for _job, why in data["blockers"]), data)
+        blocked = self.rig.atlas("wave", self.rig.project, "--json")
+        self.assertEqual(blocked.returncode, 2)
+        self.assertIn("plan review required", blocked.stderr)
         self.assertEqual(self.rig.calls("worker-start"), [])
         self.rig.atlas("plan-review", self.rig.project)
         self.rig.atlas("watch", self.rig.project, env={**FAST, "ATLAS_WATCH_TIMEOUT_S": "0.1"})
