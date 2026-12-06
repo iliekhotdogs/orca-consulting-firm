@@ -113,7 +113,7 @@ elif verb == "worker-list":
 elif verb == "inbox":
     review = tasks["task_review-1"]
     report = next(line for line in review["spec"].splitlines() if "Write only " in line)
-    report = report.split("Write only ", 1)[1].split(" and include", 1)[0]
+    report = report.split("Write only ", 1)[1].split(", starting", 1)[0]
     respond(messages=[dict(id="msg-review", type="worker_done", run_id=review["run_id"],
                            from_handle="reviewer", payload=json.dumps(dict(
                                dispatchId=review["dispatch_id"], taskId=review["id"], outcome="succeeded",

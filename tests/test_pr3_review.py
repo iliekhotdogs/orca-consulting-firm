@@ -243,6 +243,21 @@ class ReviewTests(unittest.TestCase):
         self.assertNotIn("CHK-02", scoped)
 
 
+class ReportParseTests(unittest.TestCase):
+    def test_plain_fields_parse_but_unknown_verdict_blocks(self):
+        # Live run A: the reviewer wrote '- Candidate: <sha>' and '- Verdict: PASS'.
+        import tempfile
+        cli = load_cli()
+        sha = "5301df4f8eabb04933828ce9be541a7464e9b56c"
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "REVIEW-round-1.md"
+            report.write_text(f"# R\n\n- Candidate: {sha}\n- Verdict: PASS\n", encoding="utf-8")
+            parsed = cli.parse_review_report(report)
+            self.assertEqual((parsed["candidate_commit"], parsed["verdict"]), (sha, "UNKNOWN"))
+            report.write_text(f"- Round: `1 of 2`\n- Candidate: `{sha}`\n- Verdict: APPROVED\n", encoding="utf-8")
+            self.assertEqual(cli.parse_review_report(report)["verdict"], "APPROVED")
+
+
 class DriftTests(unittest.TestCase):
     def test_doctor_detects_skill_and_asset_drift(self):
         self.rig = rig = Rig(board(forge("FB-01")))

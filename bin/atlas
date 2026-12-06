@@ -865,20 +865,20 @@ def parse_review_report(rev_path: Path) -> dict:
 
     # F-1: Exact token match against VALID_VERDICTS; anything else is UNKNOWN (blocks approval).
     verdict = "UNKNOWN"
-    m_verdict = re.search(r"-\s*\*\*Verdict:\*\*\s*`?([^`\n]+?)`?\s*$", txt, re.MULTILINE)
+    m_verdict = re.search(r"-\s*(?:\*\*)?Verdict:(?:\*\*)?\s*`?([^`\n]+?)`?\s*$", txt, re.MULTILINE)
     if m_verdict:
         raw_v = m_verdict.group(1).strip().upper()
         verdict = raw_v if raw_v in VALID_VERDICTS else "UNKNOWN"
 
     # Extract Round cap (e.g., `Round: 4 of 4` or `5 of 4`)
     round_cap = None
-    m_cap = re.search(r"-\s*\*\*Round:\*\*\s*`?(\d+)\s+of\s+(\d+)", txt, re.IGNORECASE)
+    m_cap = re.search(r"-\s*(?:\*\*)?Round:(?:\*\*)?\s*`?(\d+)\s+of\s+(\d+)", txt, re.IGNORECASE)
     if m_cap:
         round_cap = int(m_cap.group(2))
 
     # Extract explicit Candidate commit SHA if present (§5)
     candidate_commit = None
-    m_cand = re.search(r"-\s*\*\*Candidate:\*\*\s*`?([0-9a-fA-F]{40})`?\s*$", txt, re.MULTILINE)
+    m_cand = re.search(r"-\s*(?:\*\*)?Candidate:(?:\*\*)?\s*`?([0-9a-fA-F]{40})`?\s*$", txt, re.MULTILINE)
     if m_cand:
         candidate_commit = m_cand.group(1).lower()
 
@@ -1353,8 +1353,10 @@ def cmd_review(args):
         report = f"{attempt_dir}/REVIEW-round-{args.round}.md"
         spec = f".atlas/{key}.md"
         compiled = (f"Final review, round {args.round} of 2. Review local commit {candidate} in place. "
-                    f"Use the recorded outcome evidence. Write only {project / report} and include "
-                    f"Candidate and Verdict fields and a '## Checks' line per required check "
+                    f"Use the recorded outcome evidence. Write only {project / report}, starting with exactly "
+                    f"these lines: '- **Round:** `{args.round} of 2`', '- **Candidate:** `{candidate}`', and "
+                    f"'- **Verdict:** `APPROVED`' (or `CHANGES_REQUIRED` or `ESCALATE_CIRCUIT_BREAKER`; any "
+                    f"other verdict blocks approval). Then add a '## Checks' line per required check "
                     f"('- CHK-NN: PASS|FAIL — <observed result or evidence path>'). "
                     f"Include this absolute report path as reportPath in worker_done. "
                     f"The path in this dispatch overrides other report paths.\n\n{order}")
