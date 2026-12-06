@@ -1,6 +1,6 @@
 # Handoff (`handoffs/HANDOFF-<FB-ID>.md`)
 
-Keep it under 40 lines. Give paths, not pasted content. `atlas fishbone close` parses the bold fields and numbered headings below.
+Keep it under 40 lines. Give paths (`artifacts/...`, `FINAL_DELIVERABLE/...`, `qa/...`, or `repo:<path>`), not pasted content. `atlas fishbone close` parses the bold fields and numbered headings below.
 
 - **Workstream / Task ID:** `<FB-ID>`
 - **From:** `<role> (<agent>)`

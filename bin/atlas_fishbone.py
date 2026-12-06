@@ -45,6 +45,41 @@ def local_path(project, value):
     return target
 
 
+REPO_PREFIX = "repo:"
+RESERVED_REPO_ROOTS = {".git", ".atlas", ".atlas-fishbone"}
+PROJECT_OUTPUT_ROOTS = {"artifacts", "FINAL_DELIVERABLE", "qa"}
+
+
+def find_repo_root(project):
+    """Find the enclosing Git repository root for project, or None if not in a git repo."""
+    cur = Path(project).resolve()
+    for candidate in (cur, *cur.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return None
+
+
+def resolve_output_path(project, value):
+    """Resolve either a project-relative output (artifacts/, FINAL_DELIVERABLE/, qa/) or repo:<path>."""
+    require_text(value, "File path")
+    if value.startswith(REPO_PREFIX):
+        rel = value[len(REPO_PREFIX):]
+        repo = find_repo_root(project)
+        if repo is None:
+            raise ValueError(f"repo: output requires a git repository: {value}")
+        target = local_path(repo, rel)
+        first = target.relative_to(repo).parts[0]
+        if first in RESERVED_REPO_ROOTS:
+            raise ValueError(f"repo: output cannot target reserved directory {first}/: {value}")
+        return target
+    target = local_path(project, value)
+    if target.relative_to(project.resolve()).parts[0] not in PROJECT_OUTPUT_ROOTS:
+        raise ValueError(
+            f"Output must be under artifacts/, FINAL_DELIVERABLE/, qa/, or prefixed with repo:: {value}"
+        )
+    return target
+
+
 def load_plan(project):
     board = local_path(project, BOARD)
     if not board.is_file():
@@ -92,12 +127,14 @@ def load_plan(project):
         if not isinstance(paths, list) or not paths:
             raise ValueError(f"{ident} needs at least one expected output file")
         for value in paths:
-            path = local_path(project, value)
-            if path.relative_to(project).parts[0] not in {"artifacts", "FINAL_DELIVERABLE"}:
-                raise ValueError(f"{ident} output must be under artifacts/ or FINAL_DELIVERABLE/: {value}")
-            if path in outputs or any(path in other.parents or other in path.parents for other in outputs):
+            try:
+                path = resolve_output_path(project, value)
+            except ValueError as err:
+                raise ValueError(f"{ident} {err}") from err
+            resolved = path.resolve()
+            if resolved in outputs or any(resolved in other.parents or other in resolved.parents for other in outputs):
                 raise ValueError(f"Overlapping output ownership at {value}")
-            outputs[path] = ident
+            outputs[resolved] = ident
 
     missing = criteria.keys() - covered
     if missing:
@@ -152,12 +189,14 @@ def _recorded_attempt(project, ident):
 
 
 def fingerprint(project, job, criteria, rows, attempt=None):
-    paths = job["outputs"] + [handoff_path(job["id"]), evidence_path(job["id"])]
+    files = {path: read_digest(resolve_output_path(project, path)) for path in job["outputs"]}
+    for path in (handoff_path(job["id"]), evidence_path(job["id"])):
+        files[path] = read_digest(local_path(project, path))
     proof = {
         "job": job,
         "criteria": {ac: criteria[ac] for ac in job["ac"]},
         "prerequisites": {need: rows[need]["proof"] for need in job["needs"]},
-        "files": {path: read_digest(local_path(project, path)) for path in paths},
+        "files": files,
     }
     recorded = attempt if attempt is not None else _recorded_attempt(project, job["id"])
     if recorded:
