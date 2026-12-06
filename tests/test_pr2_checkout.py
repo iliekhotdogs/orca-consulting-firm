@@ -71,8 +71,18 @@ class CheckoutTests(unittest.TestCase):
         self.rig = rig = Rig(board(forge("FB-01")))
         rig.atlas("wave", rig.project)
         rig.work("FB-01", status="dispatched", live=True)
-        outputs = rig.job("FB-01")["outputs"] + ["verification/evidence/FB-01.md"]
-        (rig.project / "handoffs" / "HANDOFF-FB-01.md").write_text(handoff_text("FB-01", outputs), encoding="utf-8")
+        # Codex Forges also listed artifacts/FB-0N.md (the work order asks for it) and an evidence screenshot.
+        tree = Path(rig.ledger()["FB-01"]["worktree_path"]) if rig.ledger()["FB-01"].get("isolated") else rig.repo
+        project = tree / rig.project.relative_to(rig.repo)
+        extra = ["verification/evidence/FB-01.md", "artifacts/FB-01.md", "verification/evidence/FB-01-shot.png"]
+        for rel in extra[1:]:
+            (project / rel).write_text("x", encoding="utf-8")
+        outputs = rig.job("FB-01")["outputs"] + extra
+        (project / "handoffs" / "HANDOFF-FB-01.md").write_text(handoff_text("FB-01", outputs), encoding="utf-8")
+        # An Antigravity Scout wrote its evidence as markdown bullets with a backticked check.
+        check = rig.job("FB-01")["check"]
+        (project / fishbone.evidence_path("FB-01")).write_text(
+            f"# Evidence\n\n- **Check:** `{check}`\n- **Observed:** ok\n- **Result:** PASS\n", encoding="utf-8")
         rig.set_dispatch(rig.ledger()["FB-01"]["dispatch"], "completed", False)
         result, data = rig.json("resume", rig.project, "--json")
         self.assertEqual(data["blockers"], [])

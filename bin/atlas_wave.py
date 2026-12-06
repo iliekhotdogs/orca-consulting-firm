@@ -1022,7 +1022,8 @@ def _declared_paths(repo, project, job, job_id):
     rel = project.resolve().relative_to(repo).as_posix()
     rel = "" if rel == "." else rel + "/"
     paths = [out.removeprefix("repo:") if out.startswith("repo:") else rel + out for out in job.get("outputs") or []]
-    return [p.rstrip("/") for p in paths] + [rel + f"handoffs/HANDOFF-{job_id}.md", rel + fishbone.evidence_path(job_id)]
+    return [p.rstrip("/") for p in paths] + [rel + f"handoffs/HANDOFF-{job_id}.md", rel + fishbone.evidence_path(job_id),
+                                       rel + fishbone.report_path(job_id)]
 
 
 def _handoff_commit(repo, project, job, job_id):

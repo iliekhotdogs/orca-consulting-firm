@@ -183,6 +183,28 @@ def evidence_path(ident):
     return f"verification/evidence/{ident}.md"
 
 
+def report_path(ident):
+    """The files-changed note templates/WORK-ORDER.md asks every code job to write."""
+    return f"artifacts/{ident}.md"
+
+
+def is_bookkeeping(ident, path):
+    """Files a worker lists beside its outputs that are not scope creep: its handoff, report and evidence."""
+    return path in {handoff_path(ident), report_path(ident)} or (
+        path.startswith(f"verification/evidence/{ident}") and path[len(f"verification/evidence/{ident}"):][:1] in {".", "-"})
+
+
+def _evidence_lines(text):
+    """Accept the plain `Field: value` form and the markdown `- **Field:** `value`` form workers also write."""
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s*[-*]\s+", "", line)
+        line = re.sub(r"^\*\*(\w+):\*\*", r"\1:", line)
+        match = re.match(r"^(\w+):[ \t]*`([^`]*)`[ \t]*$", line)
+        lines.append(f"{match[1]}: {match[2]}" if match else line)
+    return "\n".join(lines)
+
+
 def receipt_path(project, ident):
     return local_path(project, f".atlas-fishbone/{ident}.json")
 
@@ -422,9 +444,9 @@ def verification_proof(project, ident, verify_handoff, attempt=None, *, state=No
     result = verify_handoff(project, handoff)
     if not result["verified"]:
         raise ValueError("; ".join(result["issues"]))
-    # Workers often list their own evidence file as an output; it is bookkeeping, not scope creep.
-    listed = {item["path"] for item in result["checked_outputs"]} - {evidence_path(ident), handoff_path(ident)}
-    if listed != set(job["outputs"]):
+    listed = {item["path"] for item in result["checked_outputs"]}
+    declared = set(job["outputs"])
+    if {path for path in listed if path in declared or not is_bookkeeping(ident, path)} != declared:
         raise ValueError(f"Handoff for {ident} includes outputs outside the plan")
     verify_evidence(project, evidence_path(ident), job["check"])
     return proof
@@ -436,7 +458,7 @@ def record_verification(project, ident, verify_handoff, attempt=None):
 
 
 def verify_evidence(project, relative_path, planned_check):
-    evidence = local_path(project, relative_path).read_text(encoding="utf-8")
+    evidence = _evidence_lines(local_path(project, relative_path).read_text(encoding="utf-8"))
     if [value.strip() for value in re.findall(r"^Result:[ \t]*([^\n]+)", evidence, re.M)] != ["PASS"]:
         raise ValueError(f"{relative_path} must record a single 'Result: PASS' after verification")
     for field in ("Check", "Observed"):
