@@ -1350,6 +1350,24 @@ def cmd_watch(args) -> int:
     return atlas_watch.main(project, KIT_ROOT, resolve_orca_bin(), verify_handoff_file)
 
 
+def cmd_cancel(args) -> int:
+    project = Path(args.project_dir).resolve()
+    try:
+        result = wave.cancel_run(project, resolve_orca_bin(), args.reason)
+    except (OSError, ValueError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for row in result["stopped"]:
+            print(f"stopped  {row['job']} {row['dispatch']}")
+        for job, why in result["skipped"]:
+            print(f"skip  {job}: {why}")
+        print("Run canceled. No new work will start.")
+    return 0
+
+
 def _review_key(entries):
     return next((key for key in ("REVIEW-2", "REVIEW-1") if key in entries), None)
 
@@ -2468,7 +2486,7 @@ def main() -> int:
         "review", "approval", "verify-approval", "verify-handoff", "reconcile", "check-ci",
         "fishbone", "bots", "dispatch", "wave", "integrate", "resume", "cleanup",
         "forge-merge", "metrics", "bench", "intake", "run", "coordinate",
-        "watch", "deliver", "plan-review", "diagnose",
+        "watch", "deliver", "plan-review", "diagnose", "cancel",
     }
     argv = sys.argv[1:]
     if argv and argv[0] not in known_subcommands and not argv[0].startswith("-"):
@@ -2624,6 +2642,12 @@ def main() -> int:
     p_del.add_argument("--no-review", action="store_true", help="Focused only: deliver on the outcome receipt without final review")
     p_del.add_argument("--json", action="store_true")
     p_del.set_defaults(func=cmd_deliver)
+
+    p_can = sub.add_parser("cancel", help="Persist cancel, then stop this run's exact live workers")
+    p_can.add_argument("project_dir")
+    p_can.add_argument("--reason")
+    p_can.add_argument("--json", action="store_true")
+    p_can.set_defaults(func=cmd_cancel)
 
     p_plan = sub.add_parser("plan-review", help="Start or recover the plan Gauge for the current board (R-04)")
     p_plan.add_argument("project_dir")

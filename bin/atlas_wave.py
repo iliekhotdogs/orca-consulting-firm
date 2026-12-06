@@ -88,23 +88,52 @@ def model_vendor(agent, model=None):
     return a or "unknown"
 
 
+def classify(entry):
+    """P1b-R1 attempt class from the latest observation recorded on the ledger entry."""
+    if entry.get("state") == "not_started":
+        return "not_started"
+    if is_active(entry):
+        return "active"
+    if entry.get("liveness") == "exited":
+        return "exited"
+    if entry.get("liveness") == "live":
+        if entry.get("dispatch_status") == "completed" and entry.get("outcome") == "succeeded":
+            return "done_retained"
+        if entry.get("dispatch_status") in {"failed", "stopped"} or entry.get("outcome") == "failed":
+            return "failed_live"
+    return "unresolved"
+
+
 def _active_attempts(jobs, started, retries):
-    """Count recorded attempts that are still active toward the MAX_WAVE cap (R5)."""
+    """Count attempts that hold a slot toward MAX_WAVE: active or unresolved (R5, P1b-R1).
+
+    A failed worker whose terminal is still open holds no slot (it can do no more work) but is never
+    retried until it exits.
+    """
     count = 0
     for ident, entry in started.items():
         if ident in retries:
             continue
         row = jobs.get(ident)
-        if not row or row["status"] == "VERIFIED":
+        if row and row["status"] == "VERIFIED":
             continue
-        if entry.get("state") == "not_started":
+        if not row and not ident.startswith(REVIEW_PREFIXES):
             continue
-        if entry.get("liveness") == "exited":
-            continue
-        if entry.get("dispatch_status") == "completed" and entry.get("outcome") == "succeeded":
-            continue
-        count += 1
+        if classify(entry) in {"active", "unresolved"}:
+            count += 1
     return count
+
+
+def order_digest(project, job):
+    path = project / "orders" / f"{job}.md"
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def retry_counts(project, job, entry):
+    """Counters keyed to the order digest: a re-cut order (new digest) resets them (P1b-R3)."""
+    if entry.get("order_digest") != order_digest(project, job):
+        return 0, 0
+    return entry.get("launch_retries", 0), entry.get("check_failures", 0)
 
 
 def _select_reviewer(prof, models, author_vendors):
@@ -530,6 +559,9 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                 if not retry:
                     result["blockers"].append((job, "Orca reported no effects; correct the failure and use --retry"))
                     continue
+                if retry_counts(project, job, entry)[0] >= 1:
+                    result["blockers"].append((job, "launch already retried once; inspect the failure before re-cutting"))
+                    continue
                 if not entry.get("retry_of"):
                     retries.add(job)
                     continue
@@ -553,7 +585,10 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                           and native["liveness"] == "exited")
             active = native["outcome"] == "in_progress" and native["liveness"] == "live"
             completed = native["dispatch_status"] == "completed" and native["outcome"] == "succeeded"
-            if retry and safe_retry:
+            if retry and safe_retry and retry_counts(project, job, entry)[1] + 1 >= 2:
+                entry["blocker"] = f"{job} failed its check twice: run atlas diagnose {project} {job}"
+                result["blockers"].append((job, entry["blocker"]))
+            elif retry and safe_retry:
                 if attempt is not entry:
                     entry.update(previous_dispatches=attempt["previous_dispatches"])
                 retries.add(job)
@@ -614,6 +649,17 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
             if old.get("dispatch"):
                 entry.update(task_id=old["task_id"], retry_of=old["dispatch"], title=old.get("title"),
                              previous_dispatches=[*old.get("previous_dispatches", []), old["dispatch"]])
+            if not start.get("review_binding"):
+                digest = order_digest(project, job)
+                launches, failures = retry_counts(project, job, old) if old else (0, 0)
+                if old.get("order_digest", digest) != digest:
+                    pass  # re-cut order: a fresh attempt series
+                elif old.get("state") == "not_started":
+                    launches += 1
+                elif old.get("dispatch"):
+                    failures += 1
+                entry.update(order_digest=digest, launch_retries=launches,
+                             check_failures=failures)
             entries[job] = entry
             result["commands"].append(command(orca, project, start, entry, item))
         save()
@@ -903,6 +949,49 @@ def cleanup_worktrees(project: Path, orca: str, only=None):
     return {"removed": removed, "skipped": skipped, "blockers": blockers}
 
 
+def cancel_run(project, orca, reason=None):
+    """P1b-R2: persist cancel first, then stop only exact, matching, still-running attempts."""
+    path = project / LEDGER
+    stopped, skipped = [], []
+    with file_lock(path):
+        run = read_run(project)
+        if not run.get("cancel"):
+            from datetime import datetime, timezone
+            run["cancel"] = {"at": datetime.now(timezone.utc).isoformat(), "reason": reason}
+            write_run(project, run)
+        entries = read_ledger(path)
+        runs = {e.get("run_id") for e in entries.values() if e.get("run_id")}
+        for key, entry in entries.items():
+            dispatch = entry.get("dispatch")
+            if not dispatch:
+                skipped.append((key, "no dispatch identity"))
+                continue
+            if len(runs) != 1 or (entry.get("host") or {}).get("hostname") not in (None, socket.gethostname()):
+                skipped.append((key, "foreign run or host"))
+                continue
+            try:
+                observation = read_orca(orca, "worker-show", "--dispatch", dispatch)
+            except ValueError as error:
+                skipped.append((key, f"cannot observe {dispatch}: {error}"))
+                continue
+            native = observation.get("dispatch") or {}
+            liveness = ((observation.get("projection") or {}).get("liveness") or {}).get("verdict")
+            if native.get("id") != dispatch or native.get("runId") != entry.get("run_id"):
+                skipped.append((key, f"{dispatch} identity changed"))
+                continue
+            if liveness != "live":
+                skipped.append((key, f"{dispatch} already {liveness}"))
+                continue
+            entry.setdefault("stop_request_id", str(uuid4()))
+            atomic_write_text(path, json.dumps(entries, indent=2) + "\n")
+            try:
+                read_orca(orca, "worker-stop", "--dispatch", dispatch, "--retry-request", entry["stop_request_id"])
+                stopped.append({"job": key, "dispatch": dispatch})
+            except ValueError as error:
+                skipped.append((key, f"stop failed: {error}"))
+    return {"status": "canceled", "stopped": stopped, "skipped": skipped}
+
+
 def _attempt_id(entry):
     return (entry or {}).get("dispatch") or (entry or {}).get("request_id") or "none"
 
@@ -1043,5 +1132,5 @@ def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, ref
         reasons = [f"{job}: {reason}" for job, reason in wave_result["skipped"] if job in pending]
         next_action = "Jobs remain open. " + " | ".join(reasons or ["Inspect the pending attempts."])
     return {"status": status, "integrated": integrated, "wave": wave_result, "blockers": blockers,
-            "progress": progress, "judgment": step,
+            "progress": progress, "judgment": step, "classes": {key: classify(e) for key, e in entries.items()},
             "active": sorted(key for key, entry in entries.items() if is_active(entry)), "next": next_action}
