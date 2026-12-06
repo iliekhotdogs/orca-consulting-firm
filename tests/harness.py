@@ -132,7 +132,7 @@ if verb == "worker-start":
     task = flag("--task")
     if not task:
         task = f"task_{n}"
-        state["tasks"][task] = {"title": flag("--task-title"), "spec": Path(flag("--spec-file")).read_text(),
+        state["tasks"][task] = {"title": flag("--task-title"), "spec": Path(flag("--spec-file")).read_text(encoding="utf-8"),
                                 "run": run, "dispatch": dispatch}
     else:
         state["tasks"][task]["dispatch"] = dispatch

@@ -227,7 +227,7 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         second = rig.ledger()["REVIEW-2"]
         self.assertEqual(second["required_checks"], ["CHK-01"])
-        spec = (rig.project / second["spec_path"]).read_text()
+        spec = (rig.project / second["spec_path"]).read_text(encoding="utf-8")
         self.assertIn("- src/parser.py", spec)
         self.assertNotIn("CHK-02", spec)
         self.assertNotIn("CHK-03", spec)
