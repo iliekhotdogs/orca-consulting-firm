@@ -1,0 +1,19 @@
+test_pr1a_watch_delivery (unittest.loader._FailedTest.test_pr1a_watch_delivery) ... ERROR
+
+======================================================================
+ERROR: test_pr1a_watch_delivery (unittest.loader._FailedTest.test_pr1a_watch_delivery)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_pr1a_watch_delivery
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.12/3.12.15/Frameworks/Python.framework/Versions/3.12/lib/python3.12/unittest/loader.py", line 137, in loadTestsFromName
+    module = __import__(module_name)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/wesleypang/orca/atlas-reliable-delivery/tests/test_pr1a_watch_delivery.py", line 9, in <module>
+    from harness import ATLAS, Rig, board, forge
+ModuleNotFoundError: No module named 'harness'
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)

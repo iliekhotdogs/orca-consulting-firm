@@ -1,0 +1,170 @@
+EFFF.EFFEFFF
+======================================================================
+ERROR: test_delivery_once_then_noop (test_pr1a_watch_delivery.DeliveryTests.test_delivery_once_then_noop)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 242, in test_delivery_once_then_noop
+    self.assertEqual(data["judgment"]["kind"], "outcome_ready")
+                     ~~~~^^^^^^^^^^^^
+KeyError: 'judgment'
+
+======================================================================
+ERROR: test_resume_exit_code_on_partial_progress (test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_resume_exit_code_on_partial_progress)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 184, in test_resume_exit_code_on_partial_progress
+    self.assertEqual(data["status"], "progressed")
+                     ~~~~^^^^^^^^^^
+KeyError: 'status'
+
+======================================================================
+ERROR: test_wake_fallback_single_resume (test_pr1a_watch_delivery.WatchTests.test_wake_fallback_single_resume)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 119, in test_wake_fallback_single_resume
+    self.assertEqual([w["state"] for w in self.rig.run_state()["wakes"].values()], ["ambiguous"])
+                                          ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'wakes'
+
+======================================================================
+FAIL: test_after_git_merge_no_replay (test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_after_git_merge_no_replay)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 165, in test_after_git_merge_no_replay
+    self.assertEqual(crash.returncode, 137)
+AssertionError: 0 != 137
+
+======================================================================
+FAIL: test_after_launch_accept_one_launch (test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_after_launch_accept_one_launch)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 153, in test_after_launch_accept_one_launch
+    self.assertEqual(crash.returncode, 137)
+AssertionError: 0 != 137
+
+======================================================================
+FAIL: test_exact_run_reattach_and_host_blocker (test_pr1a_watch_delivery.IdentityAndRecoveryTests.test_exact_run_reattach_and_host_blocker)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 138, in test_exact_run_reattach_and_host_blocker
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 1 != 0 : {
+  "integrated": [
+    {
+      "job": "FB-01",
+      "dispatch": "ctx_1",
+      "liveness": "exited",
+      "merged": true,
+      "closed": true,
+      "already_verified": false,
+      "integration": {
+        "state": "closed",
+        "worker_sha": "5eaf802b2806070afef22b0b153e90e7e8e3b340",
+        "merge_commit": "1881b519a6ad39799a3e63c167086195b07aee84",
+        "merged_by": "git-merge"
+      }
+    }
+  ],
+  "wave": {
+    "starts": [],
+    "commands": [],
+    "results": [],
+    "skipped": [
+      [
+        "FB-01",
+        "VERIFIED"
+      ],
+      [
+        "FB-02",
+        "recorded attempt (ctx_2)"
+      ],
+      [
+        "FB-03",
+        "BLOCKED"
+      ]
+    ],
+    "blockers": [
+      [
+        "wave",
+        "bind the recorded run with `orca orchestration run-use --id run_live`"
+      ]
+    ],
+    "observed": [
+      {
+        "job": "FB-02",
+        "run_id": "run_live",
+        "task_id": "task_2",
+        "dispatch": "ctx_2",
+        "dispatch_status": "dispatched",
+        "outcome": "in_progress",
+        "liveness": "live",
+        "assignee": "term_2",
+        "worktree_id": "repo::/private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpa1dyfpi8/wt/fb-02",
+        "worktree_path": "/private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpa1dyfpi8/wt/fb-02"
+      }
+    ],
+    "dry_run": false,
+    "run": "run_live"
+  },
+  "blockers": [
+    [
+      "wave",
+      "bind the recorded run with `orca orchestration run-use --id run_live`"
+    ]
+  ],
+  "next": "Jobs remain open. FB-02: recorded attempt (ctx_2) | FB-03: BLOCKED"
+}
+
+
+======================================================================
+FAIL: test_plan_and_review_launch_recovery (test_pr1a_watch_delivery.ReviewerLaunchTests.test_plan_and_review_launch_recovery)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 206, in test_plan_and_review_launch_recovery
+    self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+AssertionError: 2 != 0 : usage: atlas [-h]
+             {doctor,init,projects,status,reconcile,coordinate,fishbone,bots,dispatch,wave,integrate,resume,cleanup,forge-merge,metrics,bench,verify-handoff,review,approval,verify-approval,check-ci,intake,run}
+             ...
+atlas: error: unrecognized arguments: /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmpmgrh5bpj/repo/projects/2026-12-05-import
+
+
+======================================================================
+FAIL: test_wake_claim_once_and_crash_safe (test_pr1a_watch_delivery.WatchTests.test_wake_claim_once_and_crash_safe)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 98, in test_wake_claim_once_and_crash_safe
+    self.assertEqual(len(self.rig.state().get("sent", [])), 1)
+AssertionError: 0 != 1
+
+======================================================================
+FAIL: test_watch_advances_after_dropped_wake (test_pr1a_watch_delivery.WatchTests.test_watch_advances_after_dropped_wake)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 37, in test_watch_advances_after_dropped_wake
+    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+AssertionError: 2 != 0 : usage: atlas [-h]
+             {doctor,init,projects,status,reconcile,coordinate,fishbone,bots,dispatch,wave,integrate,resume,cleanup,forge-merge,metrics,bench,verify-handoff,review,approval,verify-approval,check-ci,intake,run}
+             ...
+atlas: error: unrecognized arguments: /private/var/folders/zl/kllkp8nd3fz30vd6981n3y600000gn/T/tmp0j3jbwd3/repo/projects/2026-12-05-import
+
+
+======================================================================
+FAIL: test_watch_exit_conditions_and_installs_nothing (test_pr1a_watch_delivery.WatchTests.test_watch_exit_conditions_and_installs_nothing)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 72, in test_watch_exit_conditions_and_installs_nothing
+    self.assertIn('"timeout"', out.stdout)
+AssertionError: '"timeout"' not found in ''
+
+======================================================================
+FAIL: test_watch_single_instance_and_backoff (test_pr1a_watch_delivery.WatchTests.test_watch_single_instance_and_backoff)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/private/tmp/claude-501/-Users-wesleypang/379183e6-6f1e-4538-b1b9-6a1867ba4159/scratchpad/baseline/tests/test_pr1a_watch_delivery.py", line 57, in test_watch_single_instance_and_backoff
+    self.assertIn('"duplicate"', second.stdout)
+AssertionError: '"duplicate"' not found in ''
+
+----------------------------------------------------------------------
+Ran 12 tests in 12.770s
+
+FAILED (failures=8, errors=3)

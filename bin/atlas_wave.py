@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -9,10 +10,62 @@ from uuid import uuid4
 
 import atlas_bots as bots
 import atlas_fishbone as fishbone
-from atlas_io import atomic_write_text, file_lock
+from atlas_io import atomic_write_text, fault, file_lock
 
 MAX_WAVE = 4
 LEDGER = ".atlas/wave.json"
+# Run-level state (phase, cancel, wakes, watcher, delivery). Guarded by the LEDGER lock; never lock it separately.
+RUN_STATE = ".atlas/run.json"
+REVIEW_PREFIXES = ("REVIEW-", "PLAN-", "DIAGNOSE-")
+
+
+def read_run(project):
+    path = project / RUN_STATE
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid run state: {path}")
+    return data
+
+
+def write_run(project, data):
+    """Caller must hold file_lock(project / LEDGER)."""
+    atomic_write_text(project / RUN_STATE, json.dumps(data, indent=2) + "\n")
+
+
+def update_run(project, updater):
+    """Lock the ledger, apply updater(run) in place, save, and return the run state."""
+    with file_lock(project / LEDGER):
+        run = read_run(project)
+        updater(run)
+        write_run(project, run)
+        return run
+
+
+def halt_status(project):
+    """Return a terminal status without touching Orca or writing files, or None to proceed."""
+    try:
+        run = read_run(project)
+    except (OSError, ValueError):
+        return None
+    if run.get("delivery"):
+        return {"status": "delivered", "candidate": run["delivery"].get("candidate")}
+    if run.get("cancel"):
+        return {"status": "canceled", "at": run["cancel"].get("at"), "reason": run["cancel"].get("reason")}
+    return None
+
+
+def is_active(entry):
+    """An attempt that may still produce effects: live and in progress, or launch not yet settled."""
+    if entry.get("state") == "not_started":
+        return False
+    if not entry.get("dispatch"):
+        return entry.get("state") in {"intent", "starting", "ready", "outcome_unknown"}
+    return entry.get("outcome") == "in_progress" and entry.get("liveness") == "live"
+
+
+def is_settled(entry):
+    return entry.get("liveness") == "exited" or (
+        entry.get("dispatch_status") == "completed" and entry.get("outcome") == "succeeded")
 
 
 def model_vendor(agent, model=None):
@@ -203,6 +256,58 @@ def read_orca(orca, verb, *args):
         return receipt["result"]
     code = (receipt.get("error") or {}).get("code") or result.stderr.strip() or "missing JSON receipt"
     raise ValueError(f"{verb}: {code}")
+
+
+def read_orca_full(orca, verb, *args):
+    """Like read_orca, but return the whole receipt so callers can read `_meta`."""
+    result = subprocess.run(
+        orca_command(orca, verb, *args),
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    receipt = decode_receipt(result.stdout)
+    if result.returncode == 0 and receipt.get("ok") is True and isinstance(receipt.get("result"), dict):
+        return receipt
+    code = (receipt.get("error") or {}).get("code") or result.stderr.strip() or "missing JSON receipt"
+    raise ValueError(f"{verb}: {code}")
+
+
+def run_listed(orca, run_id):
+    """True when run-list (all pages) names run_id."""
+    args, seen = [], set()
+    while True:
+        page = read_orca(orca, "run-list", *args)
+        if any(isinstance(row, dict) and row.get("id") == run_id for row in page.get("runs") or []):
+            return True
+        cursor = page.get("nextCursor") or (page.get("page") or {}).get("nextCursor")
+        if not cursor or cursor in seen:
+            return False
+        seen.add(cursor)
+        args = ["--cursor", cursor]
+
+
+def reattach_run(orca, project, entries, recorded_run):
+    """Bind the recorded run when it is safe (same Orca runtime and host); return (bound, blocker)."""
+    receipt = read_orca_full(orca, "run-current")
+    bound = (receipt["result"].get("run") or {}).get("id")
+    runtime = (receipt.get("_meta") or {}).get("runtimeId")
+    if not recorded_run or recorded_run == bound:
+        return bound, runtime, None
+    hosts = {(e.get("host") or {}).get("runtime") for e in entries.values() if (e.get("host") or {}).get("runtime")}
+    names = {(e.get("host") or {}).get("hostname") for e in entries.values() if (e.get("host") or {}).get("hostname")}
+    manual = f"bind the recorded run with `orca orchestration run-use --id {recorded_run}`"
+    if hosts and (not runtime or hosts != {runtime}) or names and names != {socket.gethostname()}:
+        return bound, runtime, (f"recorded run {recorded_run} belongs to runtime {', '.join(sorted(map(str, hosts)))} "
+                                f"on {', '.join(sorted(names))}; this is runtime {runtime} on {socket.gethostname()}")
+    try:
+        if not run_listed(orca, recorded_run):
+            return bound, runtime, f"recorded run {recorded_run} is not in run-list; {manual}"
+        read_orca(orca, "run-use", "--id", recorded_run)
+    except ValueError as error:
+        return bound, runtime, f"{manual} ({error})"
+    run = read_run(project)
+    run.setdefault("reattach", []).append({"from": bound, "to": recorded_run})
+    write_run(project, run)
+    return recorded_run, runtime, None
 
 
 def decode_receipt(output):
@@ -396,8 +501,10 @@ def launch(cmd):
     return proc.returncode, decode_receipt(proc.stdout), proc.stdout.strip(), proc.stderr.strip()
 
 
-def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, item=None, review=None):
+def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, item=None, review=None,
+             observed=None):
     path = project / LEDGER
+    observed = observed or {}
     if dry_run:
         starts, skipped = plan_wave(project, kit_root, only)
         return {"starts": starts, "commands": [command(orca, project, start, item=item) for start in starts],
@@ -430,7 +537,9 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                 attempt = dict(entry, dispatch=entry["retry_of"], retry_of=None,
                                previous_dispatches=entry["previous_dispatches"][:-1])
             try:
-                native = recover_dispatch(orca, project, job, attempt)
+                # Reuse this sweep's observation of the same attempt instead of asking Orca again.
+                native = observed.get(job) if attempt is entry and job in observed else None
+                native = native or recover_dispatch(orca, project, job, attempt)
             except (OSError, ValueError) as error:
                 message = f"{entry.get('dispatch') or entry.get('request_id') or 'legacy receipt'}: {error}"
                 entry["blocker"] = message
@@ -463,9 +572,9 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
         result["run"] = recorded_run
         if not starts and not recorded_run:
             return result
-        bound = (read_orca(orca, "run-current").get("run") or {}).get("id")
-        if recorded_run and recorded_run != bound:
-            result["blockers"].append(("wave", f"bind the recorded run with `orca orchestration run-use --id {recorded_run}`"))
+        bound, runtime, mismatch = reattach_run(orca, project, entries, recorded_run)
+        if mismatch:
+            result["blockers"].append(("wave", mismatch))
             return result
         if not starts:
             return result
@@ -493,6 +602,7 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                 "base_sha": start.get("base_sha"),
                 "state": "intent",
                 "title": f"{job} [atlas:{request}]",
+                "host": {"runtime": runtime, "hostname": socket.gethostname()},
             }
             entry.update(start.get("review_binding") or {})
             if not start.get("review_binding"):
@@ -514,6 +624,8 @@ def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, ite
                 job = start["job"]
                 entry = entries[job]
                 code, receipt, output, error = future.result()
+                if receipt.get("ok") is True:
+                    fault("after_review_launch" if start.get("review_binding") else "after_launch_accept")
                 response = receipt.get("result") or {}
                 identity = start_identity(response)
                 entry["exit"] = code
@@ -584,7 +696,7 @@ def worker_worktree(repo, entry):
     return wt
 
 
-def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=None):
+def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=None, observed=None):
     """Durable, idempotent wake handler for one completed job (R1, R2)."""
     path = project / LEDGER
     repo = repo_root(project)
@@ -619,8 +731,9 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
         if not entry:
             raise ValueError(f"{job_id}: no recorded attempt in {LEDGER}")
 
-        # 1. Observe positive lifecycle evidence (R1).
-        native = recover_dispatch(orca, project, job_id, entry)
+        # 1. Observe positive lifecycle evidence (R1). A completed+succeeded observation from this
+        # sweep cannot regress, so the caller may pass it to avoid a second worker-show.
+        native = observed or recover_dispatch(orca, project, job_id, entry)
         entry.update(native)
         entry.pop("blocker", None)
         save()
@@ -683,6 +796,7 @@ def integrate_job(project: Path, job_id: str, orca: str, verify_handoff, ref=Non
                 if dirty:
                     raise ValueError(f"{job_id}: checkout has uncommitted changes before merge")
                 git(repo, "merge", "--no-ff", "--no-edit", worker_sha)
+                fault("after_git_merge")
                 merge_commit = git(repo, "rev-parse", "HEAD")
                 integ.update(state="merged", worker_sha=worker_sha, merge_commit=merge_commit, merged_by="git-merge")
                 entry["integration"] = integ
@@ -789,13 +903,89 @@ def cleanup_worktrees(project: Path, orca: str, only=None):
     return {"removed": removed, "skipped": skipped, "blockers": blockers}
 
 
+def _attempt_id(entry):
+    return (entry or {}).get("dispatch") or (entry or {}).get("request_id") or "none"
+
+
+def _outcome_candidate(project):
+    try:
+        return json.loads(fishbone.receipt_path(project, "outcome").read_text(encoding="utf-8")).get("candidate")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def judgment(project, state, entries, run, blockers):
+    """Return the first unresolved, unacknowledged step that needs the Atlas model, or None."""
+    acked = run.get("acked") or {}
+    steps = []
+    for job, reason in blockers:
+        if job in entries:
+            ident = _attempt_id(entries[job])
+        else:
+            ident = hashlib.sha256(str(reason).encode("utf-8")).hexdigest()[:12]
+        steps.append(("blocker", f"blocker:{job}:{ident}", reason))
+    for row in state["jobs"]:
+        if row["status"] in {"READY", "STALE"} and str(row.get("owner", "")).strip().lower() == "atlas":
+            steps.append(("atlas_job", f"atlas_job:{row['id']}", row.get("title")))
+    if state.get("local_complete", state["complete"]):
+        try:
+            head = git(repo_root(project), "rev-parse", "HEAD")
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            head = None
+        if head and _outcome_candidate(project) != head:
+            steps.append(("outcome_ready", f"outcome_ready:{head}", "assemble, run the outcome check, commit, finish"))
+    for key, entry in entries.items():
+        if not key.startswith(REVIEW_PREFIXES) or not entry.get("dispatch") or not is_settled(entry):
+            continue
+        kind = {"REVIEW-": "review_done", "PLAN-": "plan_done", "DIAGNOSE-": "diagnose_done"}[
+            next(prefix for prefix in REVIEW_PREFIXES if key.startswith(prefix))]
+        if kind == "review_done" and entry.get("verdict"):
+            continue
+        steps.append((kind, f"{kind}:{key}:{entry['dispatch']}", entry.get("report")))
+    for kind, key, detail in steps:
+        if key not in acked:
+            return {"kind": kind, "key": key, "detail": detail}
+    return None
+
+
+def _observe_reviewers(project, orca, entries):
+    """Refresh unsettled plan/diagnose/review attempts; return keys that settled in this sweep."""
+    path = project / LEDGER
+    collected, blockers = [], []
+    pending = [key for key, entry in entries.items()
+               if key.startswith(REVIEW_PREFIXES) and entry.get("state") != "not_started" and not is_settled(entry)]
+    if not pending:
+        return collected, blockers
+    with file_lock(path):
+        current = read_ledger(path)
+        for key in pending:
+            entry = current.get(key)
+            if not entry:
+                continue
+            try:
+                native = recover_dispatch(orca, project, key, entry)
+            except (OSError, ValueError) as error:
+                blockers.append((key, str(error)))
+                continue
+            entry.update(native)
+            if is_settled(entry):
+                collected.append(key)
+        atomic_write_text(path, json.dumps(current, indent=2) + "\n")
+    return collected, blockers
+
+
 def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, refs=None, dry_run=False, item=None):
     """Idempotent wake/restart sweep: integrate completed jobs, then start newly READY jobs (R3)."""
+    halted = halt_status(project)
+    if halted:
+        return {**halted, "integrated": [], "wave": {"results": [], "skipped": [], "blockers": []},
+                "blockers": [], "progress": {"integrated": [], "started": [], "collected": []},
+                "judgment": None, "active": [], "next": f"Run {halted['status']}; nothing to do."}
     refs = refs or {}
     path = project / LEDGER
     entries = read_ledger(path)
     state = fishbone.inspect(project)
-    integrated, blockers = [], []
+    integrated, blockers, observed = [], [], {}
     for row in state["jobs"]:
         job_id = row["id"]
         if row["status"] == "VERIFIED" or job_id not in entries:
@@ -808,23 +998,50 @@ def resume_project(project: Path, kit_root: Path, orca: str, verify_handoff, ref
         except (OSError, ValueError) as error:
             blockers.append((job_id, str(error)))
             continue
+        observed[job_id] = native
         if native["dispatch_status"] == "completed" and native["outcome"] == "succeeded":
             try:
                 if dry_run:
                     integrated.append({"job": job_id, "dispatch": native["dispatch"], "planned": True})
                 else:
-                    integrated.append(integrate_job(project, job_id, orca, verify_handoff, ref=refs.get(job_id)))
+                    integrated.append(integrate_job(project, job_id, orca, verify_handoff,
+                                                    ref=refs.get(job_id), observed=native))
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 blockers.append((job_id, str(error)))
-    wave_result = run_wave(project, kit_root, orca, dry_run=dry_run, item=item)
-    blockers.extend(wave_result.get("blockers") or [])
+    collected = []
+    if not dry_run:
+        collected, review_blockers = _observe_reviewers(project, orca, entries)
+        blockers.extend(review_blockers)
+    blocked_jobs = {job for job, _ in blockers}
+    wave_result = run_wave(project, kit_root, orca, dry_run=dry_run, item=item,
+                           observed={k: v for k, v in observed.items() if k not in blocked_jobs})
+    for job, reason in wave_result.get("blockers") or []:
+        if (job, reason) not in blockers:
+            blockers.append((job, reason))
     state = fishbone.inspect(project)
-    if state["complete"]:
+    entries = read_ledger(path)
+    started = [r["job"] for r in wave_result["results"] if r.get("dispatch")]
+    done = [item for item in integrated if item.get("merged") or item.get("closed")]
+    progress = {"integrated": [i["job"] for i in done], "started": started, "collected": collected}
+    if any(progress.values()):
+        status = "progressed"
+    elif blockers:
+        status = "blocked"
+    else:
+        status = "idle"
+    try:
+        run = read_run(project)
+    except (OSError, ValueError):
+        run = {}
+    step = None if dry_run else judgment(project, state, entries, run, blockers)
+    if state.get("local_complete", state["complete"]):
         next_action = "All jobs verified. Finish the outcome or check final approval."
-    elif any(result.get("dispatch") for result in wave_result["results"]):
+    elif started:
         next_action = "Wait for the dispatched workers."
     else:
         pending = {row["id"] for row in state["jobs"] if row["status"] != "VERIFIED"}
         reasons = [f"{job}: {reason}" for job, reason in wave_result["skipped"] if job in pending]
         next_action = "Jobs remain open. " + " | ".join(reasons or ["Inspect the pending attempts."])
-    return {"integrated": integrated, "wave": wave_result, "blockers": blockers, "next": next_action}
+    return {"status": status, "integrated": integrated, "wave": wave_result, "blockers": blockers,
+            "progress": progress, "judgment": step,
+            "active": sorted(key for key, entry in entries.items() if is_active(entry)), "next": next_action}

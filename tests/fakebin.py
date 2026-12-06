@@ -3,6 +3,10 @@
 import stat
 import sys
 from pathlib import Path
+import os
+
+# Offline tests drive the CLI directly; the background watcher would race their call counts.
+os.environ.setdefault("ATLAS_NO_WATCH", "1")
 
 
 def write_fake_script(directory: Path, name: str, python_body: str) -> Path:
