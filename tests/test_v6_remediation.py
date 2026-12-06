@@ -183,7 +183,7 @@ class TestV6Remediation(unittest.TestCase):
         self.project = self.repo / "projects" / "2026-12-05-remed"
         (self.project / "orders").mkdir(parents=True)
         (self.project / "BRIEF.md").write_text(
-            "# Brief\n\n## 3. Definition of Done\n- [ ] `AC-01:` build\n",
+            "# Brief\n\n- **Active Route:** `Focused`\n\n## 3. Definition of Done\n- [ ] `AC-01:` build\n",
             encoding="utf-8",
         )
         self.log = self.root / "orca.log"
@@ -202,7 +202,7 @@ class TestV6Remediation(unittest.TestCase):
     def _setup_board(self, board, extra_ac=False):
         if extra_ac:
             (self.project / "BRIEF.md").write_text(
-                "# Brief\n\n## 3. Definition of Done\n- [ ] `AC-01:` build\n- [ ] `AC-02:` gate\n",
+                "# Brief\n\n- **Active Route:** `Focused`\n\n## 3. Definition of Done\n- [ ] `AC-01:` build\n- [ ] `AC-02:` gate\n",
                 encoding="utf-8",
             )
         (self.project / "FISHBONE.json").write_text(json.dumps(board), encoding="utf-8")

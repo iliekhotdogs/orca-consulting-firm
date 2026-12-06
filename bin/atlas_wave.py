@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import socket
 import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -632,10 +633,30 @@ def launch(cmd):
     return proc.returncode, decode_receipt(proc.stdout), proc.stdout.strip(), proc.stderr.strip()
 
 
+def plan_gate(project):
+    """R-04: no job starts before a required plan review is acked. Returns (blockers, skipped) or None."""
+    if not fishbone.plan_review_required(project)["required"]:
+        return None
+    plans = [key for key in read_ledger(project / LEDGER) if re.fullmatch(r"PLAN-\d+", key)]
+    if plans:
+        # shortcut: the newest plan review's ack unlocks; a board edited after it is not re-gated.
+        latest = max(plans, key=lambda key: int(key[5:]))
+        if any(key.startswith(f"plan_done:{latest}:") for key in read_run(project).get("acked") or {}):
+            return None
+        # The plan review is running or awaiting its ack; judgment raises plan_done, not a blocker.
+        return [], [("wave", f"waiting for the {latest} ack")]
+    return [("wave", "plan review required: run atlas plan-review, apply findings, "
+                     "then atlas resume --ack <plan_done key>")], []
+
+
 def run_wave(project, kit_root, orca, only=None, retry=False, dry_run=False, item=None, review=None,
              observed=None):
     path = project / LEDGER
     observed = observed or {}
+    gate = None if review else plan_gate(project)
+    if gate:
+        return {"starts": [], "commands": [], "results": [], "skipped": gate[1], "blockers": gate[0],
+                "observed": [], "dry_run": dry_run, "run": None}
     if dry_run:
         starts, skipped = plan_wave(project, kit_root, only)
         return {"starts": starts, "commands": [command(orca, project, start, item=item) for start in starts],

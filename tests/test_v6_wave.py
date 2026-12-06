@@ -140,7 +140,7 @@ class TestV6Wave(unittest.TestCase):
         subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
         self.project = root / "projects" / "2026-12-03-greet"
         (self.project / "orders").mkdir(parents=True)
-        (self.project / "BRIEF.md").write_text("# Brief\n\n## 3. Definition of Done\n- [ ] `AC-01:` greet\n- [ ] `AC-02:` note\n", encoding="utf-8")
+        (self.project / "BRIEF.md").write_text("# Brief\n\n- **Active Route:** `Focused`\n\n## 3. Definition of Done\n- [ ] `AC-01:` greet\n- [ ] `AC-02:` note\n", encoding="utf-8")
         (self.project / "FISHBONE.json").write_text(json.dumps(BOARD), encoding="utf-8")
         for job in BOARD["jobs"]:
             (self.project / "orders" / f"{job['id']}.md").write_text("order", encoding="utf-8")

@@ -98,6 +98,7 @@ class WatchTests(unittest.TestCase):
         for _ in range(5):
             self.rig.atlas("watch", self.rig.project, env={**FAST, "ATLAS_WATCH_TIMEOUT_S": "0.1"})
         self.assertEqual(len(self.rig.state().get("sent", [])), 1)
+        self.assertEqual(self.rig.state()["sent"][0]["type"], "handoff")  # Orca never wakes on status
         wakes = self.rig.run_state()["wakes"]
         self.assertEqual([w["state"] for w in wakes.values()], ["sent"])
         # A crash between claim and send never sends that claim later.
@@ -227,6 +228,21 @@ class ReviewerLaunchTests(unittest.TestCase):
         self.rig.set_dispatch("ctx_2", "completed")
         _, data = self.rig.json("resume", self.rig.project, "--json")
         self.assertEqual(data["judgment"]["key"], "plan_done:PLAN-2:ctx_2")
+
+    def test_big_wave_waits_for_plan_review_ack(self):
+        blocked, data = self.rig.json("wave", self.rig.project, "--json")
+        self.assertTrue(any("plan review required" in why for _job, why in data["blockers"]), data)
+        self.assertEqual(self.rig.calls("worker-start"), [])
+        self.rig.atlas("plan-review", self.rig.project)
+        self.rig.atlas("watch", self.rig.project, env={**FAST, "ATLAS_WATCH_TIMEOUT_S": "0.1"})
+        self.assertEqual(len(self.rig.calls("worker-start")), 1)  # only the plan Gauge
+        self.rig.set_dispatch("ctx_1", "completed")
+        _, data = self.rig.json("resume", self.rig.project, "--json")
+        self.assertEqual(data["judgment"]["key"], "plan_done:PLAN-1:ctx_1")
+        self.assertEqual(len(self.rig.calls("worker-start")), 1)
+        self.rig.atlas("resume", self.rig.project, "--ack", "plan_done:PLAN-1:ctx_1")
+        self.rig.json("resume", self.rig.project, "--json")
+        self.assertEqual(len([c for c in self.rig.calls("worker-start") if "FB-01" in " ".join(c)]), 1)
 
 
 class DeliveryTests(unittest.TestCase):

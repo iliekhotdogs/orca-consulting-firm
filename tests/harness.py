@@ -162,7 +162,8 @@ if verb == "worker-stop":
 if verb == "send":
     if state.get("send_fails"):
         sys.exit(1)
-    state.setdefault("sent", []).append({"to": flag("--to"), "subject": flag("--subject")})
+    state.setdefault("sent", []).append({"to": flag("--to"), "subject": flag("--subject"), "type": flag("--type"),
+                                         "request": flag("--retry-request")})
     save()
     respond({"messageId": f"msg_{len(state['sent'])}"})
 if verb == "inbox":

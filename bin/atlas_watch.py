@@ -105,9 +105,11 @@ def send_wake(project, orca, run_id, step):
         wave.write_run(project, run)
     fault("after_wake_intent")
     try:
-        wave.read_orca(orca, "send", "--to", f"run:{run_id}", "--type", "status",
+        # Orca never wakes a coordinator for status mail; a handoff asks it to act.
+        wave.read_orca(orca, "send", "--to", f"run:{run_id}", "--type", "handoff",
                        "--subject", f"atlas: {step['kind']} {project.name}",
-                       "--body", f"Run: atlas resume {project} --json")
+                       "--body", f"Run: atlas resume {project} --json",
+                       "--retry-request", wakes[key]["request_id"])
         outcome = "sent"
     except (OSError, ValueError):
         outcome = "ambiguous"
